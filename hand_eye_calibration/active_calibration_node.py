@@ -5,6 +5,8 @@
 "source": "store"|"default", ...}}}. Republished whenever a store's
 current.yaml is repointed (Apply / rollback); polled once a second.
 
+Parameter `robot`: the calibration-store robot id (e.g. piper, crx10ia_l); empty =
+$ARMS_ROBOT_ID, and neither is an error (no guessed store).
 Parameter `mounts`: ["<mount>=<default yaml>", ...], e.g.
 "femto_bolt_handeye=$(find piper_description)/config/calibration/femto_bolt_handeye_default.yaml".
 """
@@ -19,14 +21,15 @@ from std_msgs.msg import String
 from hand_eye_calibration import calibration_store
 
 
-def snapshot(mounts):
+def snapshot(mounts, robot=None):
+    robot = calibration_store.robot_id(robot)
     out = {}
     for mount, default in mounts.items():
-        data = calibration_store.active(mount, default or None)
+        data = calibration_store.active(mount, default or None, robot)
         if data is None:
             out[mount] = None
             continue
-        current = calibration_store.current_path(mount)
+        current = calibration_store.current_path(mount, robot)
         out[mount] = {
             'calibration_id': data.get('calibration_id'),
             'created_utc': data.get('created_utc'),
@@ -36,7 +39,7 @@ def snapshot(mounts):
             'file': data.get('_file'),
             'source': 'store' if os.path.exists(current) else 'default',
         }
-    return {'robot_id': calibration_store.robot_id(), 'mounts': out}
+    return {'robot_id': robot, 'mounts': out}
 
 
 class ActiveCalibrationPublisher(Node):
@@ -44,6 +47,8 @@ class ActiveCalibrationPublisher(Node):
         super().__init__('active_calibration_publisher')
         specs = self.declare_parameter('mounts', [calibration_store.FEMTO_HANDEYE + '=']).value
         self._mounts = dict(s.split('=', 1) if '=' in s else (s, '') for s in specs)
+        # Checked at start: a publisher without a robot would only log errors forever.
+        self._robot = calibration_store.robot_id(self.declare_parameter('robot', '').value or None)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._pub = self.create_publisher(String, '/calibration/active', qos)
         self._last = None
@@ -52,7 +57,7 @@ class ActiveCalibrationPublisher(Node):
 
     def _poll(self):
         try:
-            text = json.dumps(snapshot(self._mounts), sort_keys=True)
+            text = json.dumps(snapshot(self._mounts, self._robot), sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - a bad file must not kill the publisher
             self.get_logger().error(f'Reading calibration store failed: {exc}')
             return

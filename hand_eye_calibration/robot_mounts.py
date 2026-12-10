@@ -79,8 +79,28 @@ def camera_links(package, camera):
     return data['parent_link'], data['child_link']
 
 
+# The PiPER calibrates with welding_gun_apply_cli (link5/link6), not crx_apply_cli, so it is
+# not in DEFAULTS_PACKAGE; its launch files still resolve their mounts here.
+_OTHER_PACKAGE_ROBOTS = {'piper_description': 'piper'}
+
+
+def package_robot(package):
+    """Store robot id of the one robot whose defaults are in ``package``; ValueError when the
+    package serves several robots (crx_description: crx10ia_l and crx10ia) or none."""
+    robots = [r for r, p in DEFAULTS_PACKAGE.items() if p == package]
+    if package in _OTHER_PACKAGE_ROBOTS:
+        robots.append(_OTHER_PACKAGE_ROBOTS[package])
+    if len(robots) != 1:
+        raise ValueError(f'Calibration store robot of package {package!r} is ambiguous or unknown '
+                         f'({robots or "no robot"}): pass the robot explicitly.')
+    return robots[0]
+
+
 def calibration_file(package, robot, mount, default_name):
-    """Active store version of ``mount`` for ``robot``, else the package's repo default."""
+    """Active store version of ``mount`` for ``robot``, else the package's repo default.
+    ``robot`` None: the package's own robot ($ARMS_ROBOT_ID first, several arms of a model)."""
+    if not robot:
+        robot = calibration_store.robot_or_env(package_robot(package))
     return calibration_store.resolve(mount, default_file(package, default_name), robot)
 
 

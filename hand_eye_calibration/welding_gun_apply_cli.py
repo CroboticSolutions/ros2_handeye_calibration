@@ -69,6 +69,15 @@ PIPER_PACKAGE = 'piper_description'
 PIPER_SHARE = _share(PIPER_PACKAGE, '/root/arms_ws/src/robots/piper_ros/src/robot_description/piper_description')
 PIPER_URDF = f'{PIPER_SHARE}/urdf'
 PIPER_CALIBRATION = f'{PIPER_SHARE}/config/calibration'
+# This CLI is the PiPER's (welding gun on link5/link6): its calibration store robot id,
+# unless $ARMS_ROBOT_ID names one of several PiPER arms.
+STORE_ROBOT = 'piper'
+
+
+def store_robot():
+    return calibration_store.robot_or_env(STORE_ROBOT)
+
+
 FEMTO_DEFAULT_YAML = f'{PIPER_CALIBRATION}/femto_bolt_handeye_default.yaml'
 TCP_DEFAULT_YAML = f'{PIPER_CALIBRATION}/welding_gun_tcp_default.yaml'
 GEMINI_DEFAULT_YAML = f'{PIPER_CALIBRATION}/gemini_336l_handeye_default.yaml'
@@ -319,8 +328,8 @@ def apply_camera(calibration_yaml, target='real', inner_real=None, force=False, 
         raise SystemExit(f'Expected an eye-in-hand calibration relative to one of {CAMERA_PARENTS} '
                          f'(the {camera} mount links), got {parent!r}.')
     optical = data['tracking_base_frame']
-    calibration_store.ensure_seeded(mount, default_yaml)
-    base = calibration_store.active(mount, default_yaml)
+    calibration_store.ensure_seeded(mount, default_yaml, store_robot())
+    base = calibration_store.active(mount, default_yaml, store_robot())
     if base is None:
         raise SystemExit(f'No active {camera} calibration and no default at {default_yaml}.')
     moved = (base.get('parent_link') or camera_parent_link(camera)) != parent
@@ -340,9 +349,9 @@ def apply_camera(calibration_yaml, target='real', inner_real=None, force=False, 
             nominal_optical = 'camera' + optical[len(prefix):]
         nominal = nominal_inner_chain(nominal_optical, camera)
     record = camera_record(data, T, calibration_yaml, base, real, nominal, label, camera)
-    calibration_id, _path, record = calibration_store.save_version(mount, record)
+    calibration_id, _path, record = calibration_store.save_version(mount, record, robot=store_robot())
     if activate:
-        calibration_store.activate(mount, calibration_id)
+        calibration_store.activate(mount, calibration_id, store_robot())
     return calibration_id, record
 
 
@@ -377,14 +386,14 @@ def _tcp_version(base, target, origin, label, extra):
     record['delta_from_previous'] = {target: {'translation_mm': round(mm, 3), 'wire_axis_deg': round(deg, 4)}}
     record.update(extra)
     mount = calibration_store.WELDING_GUN_TCP
-    calibration_id, _path, record = calibration_store.save_version(mount, record)
+    calibration_id, _path, record = calibration_store.save_version(mount, record, robot=store_robot())
     return calibration_id, record
 
 
 def _tcp_base():
     mount = calibration_store.WELDING_GUN_TCP
-    calibration_store.ensure_seeded(mount, TCP_DEFAULT_YAML)
-    base = calibration_store.active(mount, TCP_DEFAULT_YAML)
+    calibration_store.ensure_seeded(mount, TCP_DEFAULT_YAML, store_robot())
+    base = calibration_store.active(mount, TCP_DEFAULT_YAML, store_robot())
     if base is None:
         raise SystemExit(f'No active TCP calibration and no default at {TCP_DEFAULT_YAML}.')
     return base
@@ -441,7 +450,7 @@ def apply_tcp(calibration_yaml, target='real', force=False, label=None, activate
     label = label or f'position {position}, orientation {orientation}'
     calibration_id, record = _tcp_version(base, target, {'xyz': xyz, 'rpy': rpy}, label, extra)
     if activate:
-        calibration_store.activate(calibration_store.WELDING_GUN_TCP, calibration_id)
+        calibration_store.activate(calibration_store.WELDING_GUN_TCP, calibration_id, store_robot())
     return calibration_id, record
 
 
@@ -456,7 +465,7 @@ def offset_tcp(along_wire_mm, target='real', label=None, activate=True):
                                           {'manual_offset': {'along_wire_mm': along_wire_mm,
                                                              'from_id': base.get('calibration_id')}})
     if activate:
-        calibration_store.activate(calibration_store.WELDING_GUN_TCP, calibration_id)
+        calibration_store.activate(calibration_store.WELDING_GUN_TCP, calibration_id, store_robot())
     return calibration_id, record
 
 
@@ -465,7 +474,7 @@ _MOUNTS = {'camera': calibration_store.FEMTO_HANDEYE, 'tcp': calibration_store.W
 
 def _print_version(calibration_id, record, mount, activated):
     print(f'Calibration {calibration_id} ({", ".join(record["updated"]) or "-"}) written to '
-          f'{calibration_store.mount_dir(mount)}' + (' and activated' if activated else ''))
+          f'{calibration_store.mount_dir(mount, store_robot())}' + (' and activated' if activated else ''))
     for name, d in record.get('delta_from_previous', {}).items():
         change = ', '.join(f'{k} {v}' for k, v in d.items())
         print(f'  {name}: {record["parent_link"]} -> {record["child_link"]} xyz {record[name]["xyz"]} '
@@ -525,11 +534,11 @@ def main(argv=None):
         return 0
     mount = camera_mount(args.camera) if args.mount == 'camera' else _MOUNTS[args.mount]
     if args.kind == 'list':
-        for v in calibration_store.versions(mount):
+        for v in calibration_store.versions(mount, store_robot()):
             print(f'{"*" if v["active"] else " "} {v["calibrationId"]}  {v["createdUtc"]}  '
                   f'{",".join(v["updated"] or [])}  {v["label"] or ""}')
         return 0
-    path = calibration_store.activate(mount, args.calibration_id)
+    path = calibration_store.activate(mount, args.calibration_id, store_robot())
     print(f'Activated {args.calibration_id} ({path})')
     return 0
 

@@ -34,9 +34,24 @@ def root():
     return os.path.expanduser(os.environ.get('ARMS_CALIBRATION_DIR', '~/.ros/calibration'))
 
 
+ROBOT_ENV = 'ARMS_ROBOT_ID'
+
+
 def robot_id(robot=None):
-    """Store robot directory: ``robot`` (e.g. crx10ia_l), else $ARMS_ROBOT_ID, else piper."""
-    return robot or os.environ.get('ARMS_ROBOT_ID', 'piper')
+    """Store robot directory: ``robot`` (e.g. crx10ia_l), else $ARMS_ROBOT_ID. Neither is an
+    error: a calibration must never land in (or be read from) another robot's store; this
+    used to fall back to the PiPER's."""
+    rid = (robot or os.environ.get(ROBOT_ENV, '')).strip()
+    if not rid:
+        raise ValueError('Calibration store robot not set: pass the robot (e.g. crx10ia_l, '
+                         f'piper) or set ${ROBOT_ENV}.')
+    return rid
+
+
+def robot_or_env(model):
+    """For a robot's own code (it knows its model): $ARMS_ROBOT_ID when set (several arms of
+    the model, each with its own store), else ``model``."""
+    return os.environ.get(ROBOT_ENV, '').strip() or model
 
 
 def mount_dir(mount, robot=None):

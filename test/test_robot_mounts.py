@@ -78,3 +78,28 @@ def test_piper_cameras_have_a_default_mount():
     assert os.path.samefile(gun.TCP_DEFAULT_YAML,
                             robot_mounts.default_file(gun.PIPER_PACKAGE, 'welding_gun_tcp_default.yaml'))
     assert os.path.isfile(gun.GEMINI_MACRO) and os.path.isfile(gun.GUN_XACRO)
+
+
+def test_store_robot_is_never_guessed(monkeypatch):
+    """No robot and no $ARMS_ROBOT_ID: an error, not the PiPER store."""
+    import pytest
+    from hand_eye_calibration import calibration_store
+
+    monkeypatch.delenv('ARMS_ROBOT_ID', raising=False)
+    with pytest.raises(ValueError, match='ARMS_ROBOT_ID'):
+        calibration_store.robot_id()
+    assert calibration_store.robot_id('lara8') == 'lara8'
+    assert calibration_store.robot_or_env('piper') == 'piper'
+    monkeypatch.setenv('ARMS_ROBOT_ID', 'piper_2')
+    assert calibration_store.robot_id() == 'piper_2'
+    assert calibration_store.robot_or_env('piper') == 'piper_2'
+
+
+def test_package_robot_is_the_packages_own_robot():
+    import pytest
+    from hand_eye_calibration import robot_mounts
+
+    assert robot_mounts.package_robot('piper_description') == 'piper'
+    assert robot_mounts.package_robot('lara8_weld_bringup') == 'lara8'
+    with pytest.raises(ValueError, match='ambiguous'):
+        robot_mounts.package_robot('crx_description')  # crx10ia_l and crx10ia
