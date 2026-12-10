@@ -71,7 +71,7 @@ def test_nominal_camera_version_reproduces_the_calibration_in_gazebo(store, came
     path = handeye(store, optical='oak_rgb_camera_optical_frame')
     _, record = cli.apply_camera('crx10ia_l', camera, path, target='nominal')
     assert record['updated'] == ['nominal'] and record['parent_link'] == 'flange'
-    current = cli.calibration_store.current_path(cli.CAMERAS[camera]['mount'], 'crx10ia_l')
+    current = cli.calibration_store.current_path(cli.camera_mount(camera), 'crx10ia_l')
     urdf = _sim_urdf(gz, cal=current)
     T = chain_from_urdf(urdf, 'oak_rgb_camera_optical_frame', 'flange')
     np.testing.assert_allclose(T, OPTICAL, atol=1e-9)

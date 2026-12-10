@@ -1,0 +1,65 @@
+<?xml version="1.0"?>
+<!--
+  Wrist camera (eye-in-hand) for any robot: one macro, one place per camera model.
+
+    <xacro:include filename="$(find hand_eye_calibration)/urdf/wrist_camera.xacro"/>
+    <xacro:wrist_camera camera="gemini_336l" parent_link="flange" calibration_file="..."/>
+
+  camera            femto_bolt | realsense_d435 | gemini_336l | none (nothing is added).
+                    Same ids as the calibration store mount "<camera>_handeye" and
+                    hardware_registry CameraSpec.urdf_name.
+  parent_link       the robot's flange link (gemini_336l: the calibration file's
+                    `parent_link` wins when it has one).
+  calibration_file  mount YAML with a `real` and a `nominal` origin (parent -> camera root):
+                    normally ~/.ros/calibration/<robot_id>/<camera>_handeye/current.yaml
+                    (GUI Apply, hand_eye_calibration/calibration_store.py), otherwise the
+                    robot package's config/calibration/<camera>_handeye_default.yaml. The
+                    default is per robot because flange axes differ between robots.
+  nominal           false: real robot. true: Gazebo (nominal origin + nominal internal chain).
+
+  Camera root and who owns the internal frames on the real robot:
+    femto_bolt      camera_base_link (orbbec_description femto_bolt, prefix camera). The
+                    Orbbec driver owns the internal TFs (publish_tf:=true); nominal adds them.
+    realsense_d435  camera_bottom_screw_frame (realsense2_description sensor_d435, name
+                    camera). Nominal extrinsics always: the GUI runs the D435 driver with
+                    publish_tf:=false.
+    gemini_336l     <gemini_prefix>_link (gemini_336l_handeye.xacro, next to this file).
+                    The Orbbec driver (camera_name gemini, publish_tf:=true) owns the
+                    internal TFs; nominal adds them.
+
+  To add a camera model: one branch here, a CameraSpec in the GUI hardware_registry, a
+  CAMERAS entry in crx_apply_cli.py and a <camera>_handeye_default.yaml per robot.
+-->
+<robot xmlns:xacro="http://ros.org/wiki/xacro" name="wrist_camera_defs">
+
+  <xacro:macro name="wrist_camera"
+               params="camera parent_link calibration_file nominal:=false gemini_prefix:=gemini">
+    <xacro:if value="${camera not in ('femto_bolt', 'realsense_d435', 'gemini_336l', 'none')}">
+      <xacro:property name="unsupported" value="${xacro.fatal('wrist_camera: unsupported camera ' + str(camera) + '; expected femto_bolt | realsense_d435 | gemini_336l | none')}"/>
+      <unsupported value="${unsupported}"/>
+    </xacro:if>
+    <xacro:if value="${camera in ('femto_bolt', 'realsense_d435')}">
+      <xacro:property name="cam_cal" value="${xacro.load_yaml(calibration_file)}"/>
+      <xacro:property name="cam_origin" value="${cam_cal['nominal'] if nominal else cam_cal['real']}"/>
+    </xacro:if>
+    <xacro:if value="${camera == 'femto_bolt'}">
+      <xacro:include filename="$(find orbbec_description)/urdf/femto_bolt.urdf.xacro"/>
+      <xacro:femto_bolt prefix="camera" parent="${parent_link}" use_nominal_extrinsics="${nominal}">
+        <origin xyz="${cam_origin['xyz']}" rpy="${cam_origin['rpy']}"/>
+      </xacro:femto_bolt>
+    </xacro:if>
+    <xacro:if value="${camera == 'realsense_d435'}">
+      <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro"/>
+      <xacro:sensor_d435 parent="${parent_link}" name="camera" use_nominal_extrinsics="true"
+                         add_plug="false" use_mesh="true">
+        <origin xyz="${cam_origin['xyz']}" rpy="${cam_origin['rpy']}"/>
+      </xacro:sensor_d435>
+    </xacro:if>
+    <xacro:if value="${camera == 'gemini_336l'}">
+      <xacro:include filename="$(find hand_eye_calibration)/urdf/gemini_336l_handeye.xacro"/>
+      <xacro:gemini_336l_handeye_mount default_parent_link="${parent_link}" prefix="${gemini_prefix}"
+          use_nominal_extrinsics="${nominal}" calibration_file="${calibration_file}"/>
+    </xacro:if>
+  </xacro:macro>
+
+</robot>

@@ -29,6 +29,10 @@
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>arm_ik</exec_depend>
+  <!-- urdf/wrist_camera.xacro includes these camera descriptions -->
+  <exec_depend>orbbec_description</exec_depend>
+  <exec_depend>realsense2_description</exec_depend>
+  <exec_depend>xacro</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

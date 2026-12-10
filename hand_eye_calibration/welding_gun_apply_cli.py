@@ -52,22 +52,38 @@ import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
-from hand_eye_calibration import calibration_store, tcp_compose
+from hand_eye_calibration import calibration_store, robot_mounts, tcp_compose
 from hand_eye_calibration.apply_gate import require_acceptance
 
-PIPER_URDF = '/root/arms_ws/src/robots/piper_ros/src/robot_description/piper_description/urdf'
-FEMTO_DEFAULT_YAML = f'{os.path.dirname(PIPER_URDF)}/config/calibration/femto_bolt_handeye_default.yaml'
-TCP_DEFAULT_YAML = f'{os.path.dirname(PIPER_URDF)}/config/calibration/welding_gun_tcp_default.yaml'
-GEMINI_DEFAULT_YAML = f'{os.path.dirname(PIPER_URDF)}/config/calibration/gemini_336l_handeye_default.yaml'
-GEMINI_MACRO = f'{PIPER_URDF}/include/piper_gemini_336l_handeye_macros.xacro'
+def _share(package, source_fallback):
+    """Installed share directory of ``package``: what the launch files load. The source
+    tree only when the ROS overlay is not sourced (unit tests without it)."""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        return get_package_share_directory(package)
+    except Exception:  # noqa: BLE001 - no overlay: same files from the source tree
+        return source_fallback
+
+
+PIPER_PACKAGE = 'piper_description'
+PIPER_SHARE = _share(PIPER_PACKAGE, '/root/arms_ws/src/robots/piper_ros/src/robot_description/piper_description')
+PIPER_URDF = f'{PIPER_SHARE}/urdf'
+PIPER_CALIBRATION = f'{PIPER_SHARE}/config/calibration'
+FEMTO_DEFAULT_YAML = f'{PIPER_CALIBRATION}/femto_bolt_handeye_default.yaml'
+TCP_DEFAULT_YAML = f'{PIPER_CALIBRATION}/welding_gun_tcp_default.yaml'
+GEMINI_DEFAULT_YAML = f'{PIPER_CALIBRATION}/gemini_336l_handeye_default.yaml'
+# Robot-independent Gemini mount macro (gemini_336l_handeye_mount), next to wrist_camera.xacro.
+GEMINI_MACRO = (_share('hand_eye_calibration', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                + '/urdf/gemini_336l_handeye.xacro')
 GUN_XACRO = f'{PIPER_URDF}/piper_welding_gun.urdf.xacro'
 CAMERA_BASE = 'camera_base_link'
 # Links the Femto / Gemini can be mounted on (GUI hand-eye "Camera mounted on").
 CAMERA_PARENTS = ('link5', 'link6')
-# Welding-gun wrist cameras (robot description wrist_camera values) -> store mount.
+# Welding-gun wrist cameras: the wrist_camera values piper_welding_gun.urdf.xacro has a
+# store-calibrated branch for (each with its <camera>_calibration / <camera>_parent_link
+# arguments). Every one needs a <camera>_handeye_default.yaml in piper_description
+# (test_piper_cameras_have_a_default_mount); its store mount is "<camera>_handeye".
 CAMERAS = ('femto_bolt', 'gemini_336l')
-CAMERA_MOUNTS = {'femto_bolt': calibration_store.FEMTO_HANDEYE,
-                 'gemini_336l': calibration_store.GEMINI_HANDEYE}
 _OPTICAL_SUFFIXES = ('_color_optical_frame', '_depth_optical_frame',
                      '_left_ir_optical_frame', '_right_ir_optical_frame')
 
@@ -87,17 +103,21 @@ def camera_parent_link(camera='femto_bolt', gun_xacro=GUN_XACRO):
     """Fallback parent link of a welding-gun camera (xacro <camera>_parent_link default)."""
     if camera == 'femto_bolt':
         return femto_parent_link(gun_xacro)
-    return _xacro_parent_default('gemini_parent_link', gun_xacro)
+    return _xacro_parent_default(f'{camera.split("_")[0]}_parent_link', gun_xacro)
 
 
 def camera_default_yaml(camera='femto_bolt'):
-    return FEMTO_DEFAULT_YAML if camera == 'femto_bolt' else GEMINI_DEFAULT_YAML
+    if camera == 'femto_bolt':
+        return FEMTO_DEFAULT_YAML
+    if camera == 'gemini_336l':
+        return GEMINI_DEFAULT_YAML
+    return f'{PIPER_CALIBRATION}/{camera}_handeye_default.yaml'
 
 
 def camera_mount(camera='femto_bolt'):
-    if camera not in CAMERA_MOUNTS:
+    if camera not in CAMERAS:
         raise SystemExit(f'Unknown welding-gun camera {camera!r}; expected one of {CAMERAS}.')
-    return CAMERA_MOUNTS[camera]
+    return robot_mounts.camera_mount(camera)
 
 
 def camera_base_frame(camera, optical_frame):
@@ -181,7 +201,7 @@ def nominal_inner_chain(optical_frame, camera='femto_bolt'):
         identity = f.name
     wrapper = ('<?xml version="1.0"?><robot xmlns:xacro="http://ros.org/wiki/xacro" name="w">'
                f'<link name="p"/><xacro:include filename="{GEMINI_MACRO}"/>'
-               f'<xacro:piper_mount_gemini_336l_handeye default_parent_link="p" calibration_file="{identity}" '
+               f'<xacro:gemini_336l_handeye_mount default_parent_link="p" calibration_file="{identity}" '
                f'prefix="{base[:-len("_link")]}" use_nominal_extrinsics="true"/></robot>')
     return _xacro_chain(wrapper, optical_frame, base, extra_files=(identity,))
 

@@ -1,5 +1,8 @@
 """Store hand-eye and welding-TCP results for a FANUC CRX (crx10ia_l / crx10ia) or the
 UR10 welding cell (ur10, ur_weld_bringup: same `flange` convention, Femto and torch).
+Camera mounts also for every other robot of robot_mounts.DEFAULTS_PACKAGE (ARC Mate
+100iC, LARA 8): a camera is accepted when the robot's package has its
+<camera>_handeye_default.yaml, whose parent_link / child_link are the mount's links.
 
 Same scheme as welding_gun_apply_cli (PiPER): nothing is baked into a xacro. Each
 Apply writes an immutable version in the robot's calibration store
@@ -43,7 +46,7 @@ import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
-from hand_eye_calibration import calibration_store, tcp_compose
+from hand_eye_calibration import calibration_store, robot_mounts, tcp_compose
 from hand_eye_calibration.welding_gun_apply_cli import (
     _delta,
     _fmt,
@@ -54,14 +57,15 @@ from hand_eye_calibration.welding_gun_apply_cli import (
     load_calibration,
 )
 
-ROBOTS = ('crx10ia_l', 'crx10ia', 'ur10')
-# Package whose config/calibration/*_default.yaml seeds each robot's store.
-DEFAULTS_PACKAGE = {'ur10': 'ur_weld_bringup'}
+# Robots and the package whose config/calibration/*_default.yaml seeds each store:
+# robot_mounts.DEFAULTS_PACKAGE (shared with the launch files and the GUI).
+ROBOTS = tuple(robot_mounts.DEFAULTS_PACKAGE)
+# TCP mounts live on `flange` (CRX, UR10). A camera mount's parent link (the robot's flange
+# link, e.g. lara8_flange) and its root link come from the robot's
+# <camera>_handeye_default.yaml: camera_links().
 EFFECTOR = 'flange'
-CAMERAS = {
-    'femto_bolt': {'mount': calibration_store.CRX_FEMTO_HANDEYE, 'root': 'camera_base_link'},
-    'realsense_d435': {'mount': calibration_store.CRX_D435_HANDEYE, 'root': 'camera_bottom_screw_frame'},
-}
+# Cameras whose real inner chain (root -> optical) comes from the running driver's TF.
+LIVE_INNER_CHAIN = ('femto_bolt', 'gemini_336l')
 # Gazebo keeps the old FANUC sim optical frame name as an identity alias.
 OPTICAL_ALIASES = {'oak_rgb_camera_optical_frame': 'camera_color_optical_frame'}
 TCP_TARGETS = ('real', 'sim')
@@ -85,18 +89,35 @@ def _package_share(package):
                          '(build it, then source /root/arms_ws/install/setup.bash).') from exc
 
 
-def crx_share():
-    return _package_share('crx_description')
-
-
 def robot_share(robot='crx10ia_l'):
-    if robot not in DEFAULTS_PACKAGE:
-        return crx_share()
-    return _package_share(DEFAULTS_PACKAGE[robot])
+    _check_robot(robot)
+    return _package_share(robot_mounts.DEFAULTS_PACKAGE[robot])
 
 
 def camera_default(camera, robot='crx10ia_l'):
     return f'{robot_share(robot)}/config/calibration/{camera}_handeye_default.yaml'
+
+
+def camera_mount(camera):
+    return robot_mounts.camera_mount(camera)
+
+
+def robot_cameras(robot):
+    """Wrist cameras with a default mount on this robot."""
+    robot_share(robot)  # SystemExit with the build/source hint when the package is missing
+    return tuple(robot_mounts.camera_mounts(robot_mounts.DEFAULTS_PACKAGE[robot]))
+
+
+def camera_links(robot, camera):
+    """(parent_link, root link) of the camera mount on this robot, from its default YAML."""
+    cameras = robot_cameras(robot)
+    if camera not in cameras:
+        raise SystemExit(f'Unsupported wrist camera {camera!r} on {robot}; expected one of {cameras} '
+                         f'(a {camera}_handeye_default.yaml in {robot_mounts.DEFAULTS_PACKAGE[robot]}).')
+    try:
+        return robot_mounts.camera_links(robot_mounts.DEFAULTS_PACKAGE[robot], camera)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def tcp_mount(robot='crx10ia_l', tool=None):
@@ -116,8 +137,8 @@ def _check_robot(robot):
         raise SystemExit(f'Unknown robot {robot!r}; expected one of {ROBOTS}.')
 
 
-def nominal_inner_chain(camera, optical_frame):
-    """camera root -> optical from the crx_wrist_camera macro (nominal extrinsics)."""
+def nominal_inner_chain(camera, optical_frame, root):
+    """camera root -> optical from the shared wrist_camera macro (nominal extrinsics)."""
     with tempfile.TemporaryDirectory() as tmp:
         cal = os.path.join(tmp, 'zero.yaml')
         with open(cal, 'w') as f:
@@ -126,13 +147,13 @@ def nominal_inner_chain(camera, optical_frame):
         wrapper = os.path.join(tmp, 'w.xacro')
         with open(wrapper, 'w') as f:
             f.write('<?xml version="1.0"?><robot xmlns:xacro="http://ros.org/wiki/xacro" name="w">'
-                    '<link name="p"/><xacro:include filename="$(find crx_description)/urdf/include/'
-                    'crx_wrist_camera.xacro"/>'
-                    f'<xacro:crx_wrist_camera camera="{camera}" parent_link="p" '
+                    '<link name="p"/><xacro:include filename="$(find hand_eye_calibration)/urdf/'
+                    'wrist_camera.xacro"/>'
+                    f'<xacro:wrist_camera camera="{camera}" parent_link="p" '
                     f'calibration_file="{cal}" nominal="true"/></robot>')
         urdf = subprocess.run(['xacro', wrapper], check=True, capture_output=True, text=True,
                               timeout=30).stdout
-    return chain_from_urdf(urdf, optical_frame, CAMERAS[camera]['root'])
+    return chain_from_urdf(urdf, optical_frame, root)
 
 
 def live_inner_chain(root, optical_frame, timeout_s=5.0):
@@ -166,7 +187,7 @@ def live_inner_chain(root, optical_frame, timeout_s=5.0):
 
 
 def _camera_base(robot, camera):
-    mount = CAMERAS[camera]['mount']
+    mount = camera_mount(camera)
     calibration_store.ensure_seeded(mount, camera_default(camera, robot), robot)
     base = calibration_store.active(mount, camera_default(camera, robot), robot)
     if base is None:
@@ -178,30 +199,30 @@ def apply_camera(robot, camera, calibration_yaml, target='real', inner_real=None
                  label=None, activate=True):
     """Write (and by default activate) a camera mount version. Returns (calibration_id, record)."""
     _check_robot(robot)
-    if camera not in CAMERAS:
-        raise SystemExit(f'Unsupported wrist camera {camera!r}; expected one of {tuple(CAMERAS)}.')
+    effector, root = camera_links(robot, camera)
+    if target in ('nominal', 'both') and camera == 'gemini_336l':
+        raise SystemExit('gemini_336l: only --target real (no nominal chain applied for it).')
     data, T = load_calibration(calibration_yaml, force)
-    if data.get('robot_effector_frame') != EFFECTOR or data.get('calibration_type') != 'eye-in-hand':
-        raise SystemExit(f'Expected an eye-in-hand calibration relative to {EFFECTOR!r} (CRX mounts '
-                         f'live on the flange), got {data.get("robot_effector_frame")!r}.')
+    if data.get('robot_effector_frame') != effector or data.get('calibration_type') != 'eye-in-hand':
+        raise SystemExit(f'Expected an eye-in-hand calibration relative to {effector!r} (the {robot} '
+                         f'camera mount lives on it), got {data.get("robot_effector_frame")!r}.')
     optical = OPTICAL_ALIASES.get(data['tracking_base_frame'], data['tracking_base_frame'])
-    root = CAMERAS[camera]['root']
     inner = {}
     if target in ('real', 'both'):
         if inner_real is not None:
             inner['real'] = inner_real
-        elif camera == 'femto_bolt':
+        elif camera in LIVE_INNER_CHAIN:
             inner['real'] = live_inner_chain(root, optical)
         else:
-            inner['real'] = nominal_inner_chain(camera, optical)
+            inner['real'] = nominal_inner_chain(camera, optical, root)
     if target in ('nominal', 'both'):
-        inner['nominal'] = nominal_inner_chain(camera, optical)
+        inner['nominal'] = nominal_inner_chain(camera, optical, root)
     base = _camera_base(robot, camera)
     record = {
         'label': label,
         'kind': 'camera_mount',
         'camera': camera,
-        'parent_link': EFFECTOR,
+        'parent_link': effector,
         'child_link': root,
         'real': dict(base['real']),
         'nominal': dict(base['nominal']),
@@ -226,7 +247,7 @@ def apply_camera(robot, camera, calibration_yaml, target='real', inner_real=None
         'transform': data.get('transform'),
     }
     record['metrics'] = _metrics(data)
-    mount = CAMERAS[camera]['mount']
+    mount = camera_mount(camera)
     calibration_id, _path, record = calibration_store.save_version(mount, record, robot=robot)
     if activate:
         calibration_store.activate(mount, calibration_id, robot)
@@ -235,6 +256,10 @@ def apply_camera(robot, camera, calibration_yaml, target='real', inner_real=None
 
 def _tcp_base(robot, tool=None):
     mount = tcp_mount(robot, tool)
+    if not os.path.isfile(tcp_default(robot, tool)):
+        raise SystemExit(f'{robot} has no store TCP ({tcp_default(robot, tool)} does not exist): '
+                         'its URDF takes the TCP from launch arguments, a store version would '
+                         'change nothing.')
     calibration_store.ensure_seeded(mount, tcp_default(robot, tool), robot)
     base = calibration_store.active(mount, tcp_default(robot, tool), robot)
     if base is None:
@@ -403,9 +428,10 @@ def offset_tcp(robot, along_wire_mm, target='real', label=None, activate=True, t
 def mount_name(kind, camera=None, robot='crx10ia_l', tool=None):
     if kind == 'tcp':
         return tcp_mount(robot, tool)
-    if camera not in CAMERAS:
-        raise SystemExit(f'--camera is required for camera mounts ({"|".join(CAMERAS)}).')
-    return CAMERAS[camera]['mount']
+    if not camera:
+        raise SystemExit(f'--camera is required for camera mounts ({"|".join(robot_cameras(robot))}).')
+    camera_links(robot, camera)
+    return camera_mount(camera)
 
 
 def _print_version(robot, calibration_id, record, mount, activated):
@@ -434,7 +460,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='kind', required=True)
     cam = sub.add_parser('camera')
     cam.add_argument('calibration_yaml', nargs='?', default='~/.ros/hand_eye_calibration.yaml')
-    cam.add_argument('--camera', choices=tuple(CAMERAS), required=True)
+    cam.add_argument('--camera', required=True,
+                     help='wrist camera with a <camera>_handeye_default.yaml on the robot')
     cam.add_argument('--target', choices=('real', 'nominal', 'both'), default='real',
                      help='origin to recompute: real (robot) or nominal (simulation)')
     cam.add_argument('--inner-real', help='camera root->optical as "x y z qx qy qz qw" (default: '
@@ -458,7 +485,7 @@ def main(argv=None):
     act.add_argument('calibration_id')
     for p in (lst, act):
         p.add_argument('--mount', choices=('camera', 'tcp'), default='camera')
-        p.add_argument('--camera', choices=tuple(CAMERAS))
+        p.add_argument('--camera')
     args = parser.parse_args(argv)
     robot = args.robot
 
@@ -466,7 +493,7 @@ def main(argv=None):
         inner = _parse_inner(args.inner_real) if args.inner_real else None
         calibration_id, record = apply_camera(robot, args.camera, args.calibration_yaml, args.target,
                                               inner, args.force, args.label, not args.no_activate)
-        _print_version(robot, calibration_id, record, CAMERAS[args.camera]['mount'], not args.no_activate)
+        _print_version(robot, calibration_id, record, camera_mount(args.camera), not args.no_activate)
         return 0
     if args.kind == 'tcp':
         calibration_id, record = apply_tcp(robot, args.calibration_yaml, args.target, args.force,
