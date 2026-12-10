@@ -105,9 +105,9 @@ def generate_launch_description():
             DeclareLaunchArgument('ik_backend', default_value='ssik',
                                   description="arm_ik kind for the experimental node param tcp_motion_ik:=analytic: eaik (UR), ssik (CRX), "
                                               'closed_form (PiPER)'),
-            DeclareLaunchArgument('live_tcp_frame', default_value='arm_tcp',
-                                  description='Applied TCP frame in TF (rotation check, touch-off hints): '
-                                              'arm_tcp (PiPER), tcp (CRX real, ARC Mate real), welding_tcp (Gazebo)'),
+            DeclareLaunchArgument('live_tcp_frame', default_value='',
+                                  description="Applied TCP frame in TF (rotation check, touch-off hints): the "
+                                              "robot's TCP link, passed by the GUI (hardware_registry.tcp_link)"),
             OpaqueFunction(function=_launch_tcp_calibration_setup),
         ]
     )

@@ -145,7 +145,7 @@ class DataCollector(Node):
         for key, value in ACCEPTANCE_DEFAULTS.items():
             self.declare_parameter('accept_' + key, value)
         # Touch-off validation: TCP frame that is brought onto a board corner.
-        self.declare_parameter('touchoff_tcp_frame', 'arm_tcp')
+        self.declare_parameter('touchoff_tcp_frame', '')  # the robot's TCP link, set by the launcher
         self.declare_parameter('touchoff_corner_id', 0)
 
         self.tracking_base_frame = str(self.get_parameter('tracking_base_frame').value)
@@ -1069,6 +1069,9 @@ class DataCollector(Node):
                                                  f"detected ids: {sorted(ref['corners'])[:20]}...")
             return resp
         tcp_frame = str(self.get_parameter('touchoff_tcp_frame').value)
+        if not tcp_frame:
+            resp.success, resp.message = False, f'touchoff_tcp_frame not set: the robot TCP link comes from the GUI (hardware_registry.tcp_link)'
+            return resp
         try:
             first = self.tf_buffer.lookup_transform(self.robot_base_frame, tcp_frame, rclpy.time.Time())
             time.sleep(0.3)

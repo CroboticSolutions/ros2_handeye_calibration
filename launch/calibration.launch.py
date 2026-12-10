@@ -124,9 +124,9 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 'touchoff_tcp_frame',
-                default_value='arm_tcp',
-                description='Tool tip frame that touch-off validation reads (PiPER arm_tcp, '
-                            'Jazzy CRX real tcp)',
+                default_value='',
+                description="The robot's TCP link that touch-off validation reads "
+                            '(the GUI passes hardware_registry.tcp_link); empty = touch-off refuses',
             ),
             DeclareLaunchArgument(
                 'calibration_type',

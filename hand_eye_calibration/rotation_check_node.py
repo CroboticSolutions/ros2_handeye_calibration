@@ -47,7 +47,7 @@ class RotationCheckMixin:
 
     def _init_rotation_check(self, mname):
         p = self.declare_parameter
-        p('rotation_check_tcp_frame', 'arm_tcp')
+        p('rotation_check_tcp_frame', '')  # the robot's TCP link, set by the launcher
         p('rotation_check_tilt_deg', 20.0)
         p('rotation_check_spin_deg', 45.0)
         p('rotation_check_standoff_m', 0.002)
@@ -88,6 +88,8 @@ class RotationCheckMixin:
 
     def _rc_tcp(self):
         frame = str(self._rc_param('tcp_frame'))
+        if not frame:
+            raise ValueError(f"rotation_check_tcp_frame not set: the robot TCP link comes from the GUI (hardware_registry.tcp_link)")
         tf = self.tf_buffer.lookup_transform(self.robot_flange_frame, frame, rclpy.time.Time(),
                                              Duration(seconds=0.2))
         return frame, _pose(tf.transform)[:3]

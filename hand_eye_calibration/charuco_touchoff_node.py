@@ -65,7 +65,7 @@ class CharucoTouchoffMixin:
         p('charuco_info_topic', '/camera/color/camera_info')
         p('charuco_detect_frames', 15)
         # Frame of the currently applied TCP, for live perpendicularity/distance hints.
-        p('charuco_live_tcp_frame', 'arm_tcp')
+        p('charuco_live_tcp_frame', '')  # the robot's TCP link, set by the launcher
         for key, value in cto.DEFAULT_LIMITS.items():
             p('charuco_accept_' + key, value)
         g = self.get_parameter
@@ -148,6 +148,11 @@ class CharucoTouchoffMixin:
         if self.active_round != CHARUCO_ROUND or self.cto['targets'] is None:
             return
         live = None
+        if not self._cto_live_frame:
+            self.cto['live'] = dict(frame='', error='charuco_live_tcp_frame not set: the robot TCP '
+                                    'link comes from the GUI (hardware_registry.tcp_link)')
+            self._publish_status()
+            return
         try:
             T = _matrix(self.tf_buffer.lookup_transform(
                 self.robot_base_frame, self._cto_live_frame, rclpy.time.Time(),
