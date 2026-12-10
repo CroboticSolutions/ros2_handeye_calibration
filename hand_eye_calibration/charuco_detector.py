@@ -105,6 +105,12 @@ class CharucoBoardDetector(Node):
         # half-visible board 0.06. The default only catches pathological
         # clustering; raise it if you want to insist on fuller board coverage.
         self.declare_parameter("min_charuco_corner_spread", 0.04)
+        # A small board seen whole is not "clustered", only small in the image: a 4x6 board
+        # with 50 mm squares, 12 of 15 corners seen from ~1 m, gave spread 0.038 (ARC Mate,
+        # 2026-12-08) and was rejected as clustered. When the detected corners cover this
+        # fraction of the board (RMS radius in board coordinates over the whole board's),
+        # the image gate drops to half of min_charuco_corner_spread.
+        self.declare_parameter("min_board_coverage_for_small_spread", 0.6)
         # Reject (do not publish) poses whose reprojection error exceeds this.
         self.declare_parameter("max_reproj_error_px", 2.0)
         # Set false to publish high-error poses anyway (diagnostics only —
@@ -124,6 +130,8 @@ class CharucoBoardDetector(Node):
         self.publish_annotated = bool(self.get_parameter("publish_annotated").value)
         self.min_charuco_corners = int(self.get_parameter("min_charuco_corners").value)
         self.min_charuco_corner_spread = float(self.get_parameter("min_charuco_corner_spread").value)
+        self.min_board_coverage = float(
+            self.get_parameter("min_board_coverage_for_small_spread").value)
         self.max_reproj_error_px = float(self.get_parameter("max_reproj_error_px").value)
         self.reject_on_reproj_error = bool(self.get_parameter("reject_on_reproj_error").value)
         self.try_refine_markers = bool(self.get_parameter("try_refine_markers").value)
@@ -196,7 +204,8 @@ class CharucoBoardDetector(Node):
         self.get_logger().info(
             f"Quality gates: min_charuco_corners={self.min_charuco_corners} "
             f"(effective {self.min_corners} for this board), "
-            f"min_charuco_corner_spread={self.min_charuco_corner_spread:.3f}, "
+            f"min_charuco_corner_spread={self.min_charuco_corner_spread:.3f} "
+            f"(half that at board coverage >= {self.min_board_coverage:.2f}), "
             f"max_reproj_error_px={self.max_reproj_error_px:.2f} "
             f"(reject={self.reject_on_reproj_error}), try_refine_markers={self.try_refine_markers}"
         )
@@ -290,6 +299,31 @@ class CharucoBoardDetector(Node):
         self.visible_pub.publish(Bool(data=bool(visible)))
 
     @staticmethod
+    def board_coverage(charuco_ids, board_corners) -> float:
+        """RMS radius of the detected corners about their centroid in board coordinates,
+        over the same for every interior corner of the board: 1 = the whole board, small
+        = the detected corners sit in one part of it."""
+        all_pts = np.asarray(board_corners, dtype=np.float64).reshape(-1, 3)[:, :2]
+        if charuco_ids is None or len(all_pts) < 2:
+            return 0.0
+        ids = np.asarray(charuco_ids).reshape(-1).astype(int)
+        ids = ids[(ids >= 0) & (ids < len(all_pts))]
+        if len(ids) < 2:
+            return 0.0
+
+        def rms(pts):
+            return float(np.sqrt(np.mean(np.sum((pts - pts.mean(axis=0)) ** 2, axis=1))))
+
+        full = rms(all_pts)
+        return rms(all_pts[ids]) / full if full > 0 else 0.0
+
+    @staticmethod
+    def spread_ok(spread: float, coverage: float, min_spread: float, min_coverage: float) -> bool:
+        """Clustering gate: enough spread in the image, or a board seen (nearly) whole whose
+        corners still span at least half of min_spread (a small or distant board)."""
+        return spread >= min_spread or (coverage >= min_coverage and spread >= 0.5 * min_spread)
+
+    @staticmethod
     def corner_spread(charuco_corners, image_shape) -> float:
         """RMS radius of the corners about their centroid, over the image diagonal."""
         pts = np.asarray(charuco_corners, dtype=np.float64).reshape(-1, 2)
@@ -353,17 +387,20 @@ class CharucoBoardDetector(Node):
         annotated = frame if self.annotated_pub is not None else None
         pose_ok = False
         spread = self.corner_spread(charuco_corners, gray.shape) if n_corners else 0.0
+        coverage = (self.board_coverage(charuco_ids, self.board.getChessboardCorners())
+                    if n_corners else 0.0)
         if n_corners < self.min_corners:
             if n_corners:
                 self._note_rejection(
                     f"only {n_corners} ChArUco corners (need {self.min_corners} for this "
                     "board) — move closer or expose more of the board"
                 )
-        elif spread < self.min_charuco_corner_spread:
+        elif not self.spread_ok(spread, coverage, self.min_charuco_corner_spread,
+                                self.min_board_coverage):
             self._note_rejection(
                 f"corners clustered in one region (spread={spread:.3f} < "
-                f"min_charuco_corner_spread={self.min_charuco_corner_spread:.3f}) — "
-                "a clustered set gives a poorly conditioned pose"
+                f"min_charuco_corner_spread={self.min_charuco_corner_spread:.3f}, board "
+                f"coverage {coverage:.2f}) — move closer or show more of the board"
             )
         else:
             pose_ok = self._estimate_and_publish(
@@ -379,7 +416,7 @@ class CharucoBoardDetector(Node):
                 )
             label = (
                 f"corners {n_corners}/{self.min_corners}  "
-                f"spread {spread:.3f}  "
+                f"spread {spread:.3f} cov {coverage:.2f}  "
                 f"{'POSE OK' if pose_ok else 'no pose'}"
             )
             if pose_ok and self._last_reproj_px is not None:

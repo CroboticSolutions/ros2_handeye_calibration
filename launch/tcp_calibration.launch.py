@@ -36,6 +36,9 @@ def _launch_tcp_calibration_setup(context, *_args, **_kwargs):
             {'acceptance_mode': lc['acceptance_mode']},
             {'dataset_dir': os.path.expanduser(lc['dataset_dir'])},
             {'ik_backend': lc['ik_backend']},
+            # Applied TCP in TF for the rotation check and the ChArUco touch-off hints.
+            {'rotation_check_tcp_frame': lc['live_tcp_frame']},
+            {'charuco_live_tcp_frame': lc['live_tcp_frame']},
         ],
     )
     return [pivot_node]
@@ -102,6 +105,9 @@ def generate_launch_description():
             DeclareLaunchArgument('ik_backend', default_value='ssik',
                                   description="arm_ik kind for the experimental node param tcp_motion_ik:=analytic: eaik (UR), ssik (CRX), "
                                               'closed_form (PiPER)'),
+            DeclareLaunchArgument('live_tcp_frame', default_value='arm_tcp',
+                                  description='Applied TCP frame in TF (rotation check, touch-off hints): '
+                                              'arm_tcp (PiPER), tcp (CRX real, ARC Mate real), welding_tcp (Gazebo)'),
             OpaqueFunction(function=_launch_tcp_calibration_setup),
         ]
     )

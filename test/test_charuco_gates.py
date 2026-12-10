@@ -119,3 +119,37 @@ class EffectiveMinCornersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(ROS_AVAILABLE, "ROS 2 (rclpy) not available")
+class BoardCoverageGateTest(unittest.TestCase):
+    """A small board seen whole is not clustered (ARC Mate, 2026-12-08: 4x6 board with
+    50 mm squares, 12 of 15 corners, image spread 0.038 < 0.04 was rejected)."""
+
+    @staticmethod
+    def _corners(squares_x, squares_y, square_m):
+        board = cv2.aruco.CharucoBoard(
+            (squares_x, squares_y), square_m, square_m * 0.74,
+            cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_100))
+        return board.getChessboardCorners()
+
+    def test_small_board_nearly_whole_passes_at_lab_spread(self) -> None:
+        corners = self._corners(4, 6, 0.05)  # 3 x 5 = 15 interior corners
+        ids = [i for i in range(15) if i not in (0, 7, 14)]  # 12 of 15 seen
+        cov = CharucoBoardDetector.board_coverage(np.array(ids), corners)
+        self.assertGreaterEqual(cov, 0.6)
+        self.assertTrue(CharucoBoardDetector.spread_ok(0.038, cov, MIN_SPREAD_DEFAULT, 0.6))
+
+    def test_clustered_part_of_large_board_still_rejected(self) -> None:
+        corners = self._corners(13, 9, 0.015)  # 12 x 8 = 96 interior corners
+        ids = [r * 12 + c for r in range(3) for c in range(4)]  # 12 corners in one corner
+        cov = CharucoBoardDetector.board_coverage(np.array(ids), corners)
+        self.assertLess(cov, 0.6)
+        self.assertFalse(CharucoBoardDetector.spread_ok(0.038, cov, MIN_SPREAD_DEFAULT, 0.6))
+
+    def test_whole_board_far_away_has_a_floor(self) -> None:
+        corners = self._corners(4, 6, 0.05)
+        cov = CharucoBoardDetector.board_coverage(np.arange(15), corners)
+        self.assertAlmostEqual(cov, 1.0, places=6)
+        self.assertFalse(CharucoBoardDetector.spread_ok(0.015, cov, MIN_SPREAD_DEFAULT, 0.6))
+        self.assertTrue(CharucoBoardDetector.spread_ok(0.025, cov, MIN_SPREAD_DEFAULT, 0.6))
