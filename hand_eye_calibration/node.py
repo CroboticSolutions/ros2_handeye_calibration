@@ -33,8 +33,10 @@ from .calibration_status import build_calibration_status, status_to_json
 from .capture_timing import LatencyModel, ObservationBuffer, frame_record, parse_observation
 from . import calibration_dataset
 from . import board_check
+from . import handeye_review
 
 # Node-level save limits (accept_* parameters); the pose checks themselves are in
+SOLVERS = ('intrinsic_reprojection', 'intrinsic_pose')
 # intrinsic_solver.evaluate. min_samples: manual runs need max(20, this) training poses.
 ACCEPTANCE_DEFAULTS = {'min_samples': 12, 'max_position_sigma_m': 0.002}
 
@@ -125,10 +127,11 @@ class DataCollector(Node):
         # A frame is used only if the robot was already at the same pose this
         # long before the frame's stamp (exposure after the robot stopped).
         self.declare_parameter('stationary_window_s', 0.3)
-        # Only 'intrinsic_pose' (Shah + joint pose fit, intrinsic_solver.py). The online
-        # 'reprojection' and 'axxb' modes were removed 2026-11-05 (the GUI never used them);
-        # handeye_offline_solve still runs the reprojection solve on a saved dataset.
-        self.declare_parameter('solver', 'intrinsic_pose')
+        # 'intrinsic_reprojection' (default): Shah + joint pose fit, then a robust fit to
+        # the corner pixels with outlier-view rejection (intrinsic_solver.py).
+        # 'intrinsic_pose': stop after the pose fit. The older 'reprojection'/'axxb'
+        # modes were removed 2026-11-05.
+        self.declare_parameter('solver', 'intrinsic_reprojection')
         # Every save writes the raw dataset (corners, poses, joints, images)
         # here, so the result can be re-solved and compared offline.
         self.declare_parameter('dataset_dir', os.path.expanduser('~/.ros/hand_eye_calibration_runs'))
@@ -163,8 +166,8 @@ class DataCollector(Node):
         self.capture_burst_samples = int(self.get_parameter('capture_burst_samples').value)
         self.bootstrap_samples = int(self.get_parameter('bootstrap_samples').value)
         self.solver_name = str(self.get_parameter('solver').value)
-        if self.solver_name != 'intrinsic_pose':
-            raise ValueError(f"solver {self.solver_name!r} was removed; only 'intrinsic_pose' is supported "
+        if self.solver_name not in SOLVERS:
+            raise ValueError(f"solver {self.solver_name!r} was removed; supported: {', '.join(SOLVERS)} "
                              "(offline reprojection solve: handeye_offline_solve)")
         self.stationary_window_s = float(self.get_parameter('stationary_window_s').value)
         self.acceptance_mode = str(self.get_parameter('acceptance_mode').value)
@@ -175,6 +178,11 @@ class DataCollector(Node):
         self.latency = LatencyModel(margin_s=float(self.get_parameter('latency_margin_s').value),
                                     configured_s=float(self.get_parameter('camera_latency_s').value))
         self.observations = ObservationBuffer()
+        # Board position per detector frame (solvePnP), for the live board-noise check.
+        import collections
+        self._board_frames = collections.deque(maxlen=90)
+        self._current_mount_cache = None
+        self._thumbnail_cache = {}
         self._camera_model = None
         self._board_spec_seen = None
         self._latest_image = None
@@ -263,6 +271,8 @@ class DataCollector(Node):
             self.create_service(Trigger, mname + '/' + name, callback, callback_group=self._service_cb_group)
 
         self.create_timer(2.0, self.preflight_timer_callback)
+        # Live fields (board noise) between events; the rest of the status is reused.
+        self.create_timer(1.0, self._status_tick)
         self._publish_status(None, None)
         from .automatic_calibration import AutomaticCalibration
         self.automatic = AutomaticCalibration(self)
@@ -301,16 +311,88 @@ class DataCollector(Node):
             # Manual captures are all training views: nothing checks them on unseen poses.
             summary = ('Collect diverse poses; the joint solve and bootstrap sigma decide. '
                        'Manual: no held-out validation (automatic mode adds validation views).')
-        status.update(solver='intrinsic_pose', pose_calibration=self._reprojection_summary(),
+        status.update(solver=self.solver_name, pose_calibration=self._reprojection_summary(),
                       reprojection=None, ready_to_save=passed,
                       readiness='excellent' if passed else 'collecting', summary=summary,
                       held_out_validation=held_out)
+        status.update(self._review_fields(cal))
         self._status_payload = status
+        self._send_status(status)
+
+    def _send_status(self, status):
+        status = {**status, 'board_noise': self._board_noise()}
         if hasattr(self, "automatic"):
             status = {**status, "automatic": dict(self.automatic.status)}
         msg = String()
         msg.data = status_to_json(status)
         self.status_pub.publish(msg)
+
+    def _status_tick(self):
+        if getattr(self, '_status_payload', None) is None:
+            return
+        if getattr(getattr(self, 'automatic', None), 'active', False):
+            return  # the run publishes its own updates
+        self._send_status(self._status_payload)
+
+    # ------------------------------------------------------------------
+    # Review fields: what Apply changes, rejected views, board noise
+    # ------------------------------------------------------------------
+    def _current_mount(self):
+        """Camera pose the robot model uses now (TF), parent -> tracking_base_frame."""
+        parent = self.robot_effector_frame if self.calibration_type == 'eye-in-hand' else self.robot_base_frame
+        cached = self._current_mount_cache
+        if cached is not None and time.monotonic() - cached[0] < 5.0:
+            return parent, cached[1]
+        try:
+            tf = self.tf_buffer.lookup_transform(parent, self.tracking_base_frame, rclpy.time.Time())
+            current = handeye_review.matrix(get_transform(tf.transform))
+        except (TransformException, ValueError):
+            current = None
+        self._current_mount_cache = (time.monotonic(), current)
+        return parent, current
+
+    def _review_fields(self, cal):
+        out = {'apply_preview': None, 'rejected_thumbnails': []}
+        if cal is None:
+            return out
+        parent, current = self._current_mount()
+        out['apply_preview'] = handeye_review.apply_preview(
+            current, handeye_review.matrix(cal), handeye_review.median_distance(self.sample_metrics),
+            self._camera_model, parent, self.tracking_base_frame)
+        report = self._last_reprojection or {}
+        training = self.training_indices()
+        pixels = report.get('rejected_view_reprojection_px') or []
+        for n, view in enumerate(report.get('rejected_views') or []):
+            if view >= len(training):
+                continue
+            index = training[view]
+            if index not in self._thumbnail_cache:
+                image = self.sample_images[index] if index < len(self.sample_images) else None
+                self._thumbnail_cache[index] = handeye_review.thumbnail((image or {}).get('png'))
+            out['rejected_thumbnails'].append({'view': int(view), 'sample': int(index),
+                                               'reprojection_px': pixels[n] if n < len(pixels) else None,
+                                               'image': self._thumbnail_cache[index]})
+        return out
+
+    def _board_noise(self):
+        """Board pose scatter over the last second, only while the robot is still."""
+        if getattr(getattr(self, 'automatic', None), 'active', False):
+            return None
+        now = self.get_clock().now()
+        recent = [f for f in list(self._board_frames) if now.nanoseconds - f[0] <= 1_000_000_000]
+        if len(recent) < 8:
+            return None
+        try:
+            a = get_transform(self._lookup_robot_at(rclpy.time.Time(nanoseconds=recent[0][0]).to_msg(), 0.05).transform)
+            b = get_transform(self._lookup_robot_at(rclpy.time.Time(nanoseconds=recent[-1][0]).to_msg(), 0.05).transform)
+        except TransformException:
+            return None
+        ma, mb = handeye_review.matrix(a), handeye_review.matrix(b)
+        moved = np.linalg.norm(ma[:3, 3] - mb[:3, 3])
+        turned = np.degrees(Rot.from_matrix(ma[:3, :3].T @ mb[:3, :3]).magnitude())
+        if moved > 3e-4 or turned > .05:
+            return {'robot_moving': True}
+        return handeye_review.board_noise(recent)
 
     # ------------------------------------------------------------------
     # Raw observations, latency and sample bookkeeping
@@ -321,6 +403,12 @@ class DataCollector(Node):
             return
         self.latency.add((self.get_clock().now().nanoseconds - observation['stamp_ns']) / 1e9)
         self.observations.add(observation)
+        try:
+            t = handeye_review.board_translation(observation)
+        except Exception:  # noqa: BLE001 - live hint only
+            t = None
+        if t is not None:
+            self._board_frames.append((observation['stamp_ns'], t, len(observation['ids'])))
         if observation.get('camera'):
             self._camera_model = observation['camera']
         if observation.get('board'):
@@ -347,6 +435,8 @@ class DataCollector(Node):
             values.clear()
         self._last_uncertainty = self._last_calibration_detail = None
         self._last_reprojection = self._last_acceptance = None
+        self._thumbnail_cache = {}
+        self._current_mount_cache = None
 
     def drop_last_sample(self):
         for values in (self.robot_samples, self.tracking_samples, self.sample_metrics, self.sample_frames,
@@ -757,41 +847,60 @@ class DataCollector(Node):
         if not report:
             return None
         keys = ('board_in_base', 'pose_metrics', 'geometry', 'algorithm', 'optimizer', 'upstream_commit', 'solver',
-                'training_views', 'validation_views')
+                'training_views', 'validation_views', 'reprojection_metrics', 'kept_views', 'rejected_views',
+                'rejected_view_reprojection_px', 'views_without_corners', 'pose_to_reprojection_shift',
+                'reprojection_skipped', 'pixel_fit_check')
         summary = {k: report.get(k) for k in keys if report.get(k) is not None}
-        for key in ('board_spread', 'leave_one_out', 'validation_views'):
+        for key in ('board_spread', 'leave_one_out', 'validation_views', 'reprojection_metrics'):
             if isinstance(summary.get(key), dict):
                 summary[key] = {k: v for k, v in summary[key].items() if not k.startswith('per_view')}
         return summary
+
+    def _pixel_inputs(self, indices):
+        """(frames, camera) for the pixel fit, or (None, None) with the pose solver."""
+        if self.solver_name != 'intrinsic_reprojection' or not getattr(self, '_camera_model', None):
+            return None, None
+        return [self.sample_frames[i] for i in indices], self._camera_model
 
     def _get_intrinsic_calibration(self, full=False):
         from . import intrinsic_solver as solver
         robot, tracking = self._training_samples()
         if len(robot) < 3:
             return None
+        frames, camera = self._pixel_inputs(self.training_indices())
         # Cache only training inputs: held-out frames cannot influence the fit.
-        key = (tuple(map(tuple, robot)), tuple(map(tuple, tracking)))
+        key = (tuple(map(tuple, robot)), tuple(map(tuple, tracking)), frames is not None)
         cached = getattr(self, '_intrinsic_fit_cache', None)
         try:
-            report = dict(cached[1]) if cached is not None and cached[0] == key else solver.solve(robot, tracking)
+            report = (dict(cached[1]) if cached is not None and cached[0] == key
+                      else solver.solve(robot, tracking, frames=frames, camera=camera))
             if full and 'uncertainty' not in report:
-                report['uncertainty'] = solver.uncertainty(robot, tracking, report, self.bootstrap_samples)
+                report['uncertainty'] = solver.uncertainty(robot, tracking, report, self.bootstrap_samples,
+                                                           frames=frames, camera=camera)
             self._intrinsic_fit_cache = (key, dict(report))
             ids = self.validation_indices()
             if ids:
-                report['validation_views'] = solver.metrics(
-                    np.array([solver.matrix(self.robot_samples[i]) for i in ids]),
-                    np.array([solver.matrix(self.tracking_samples[i]) for i in ids]),
-                    solver.matrix(report['transform']), solver.matrix(report['board_in_base']))
+                vframes, vcamera = self._pixel_inputs(ids)
+                report['validation_views'] = solver.validation_metrics(
+                    report, [self.robot_samples[i] for i in ids], [self.tracking_samples[i] for i in ids],
+                    vframes, vcamera)
         except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
             self._last_reprojection = self._last_calibration_detail = None
             self.get_logger().error(f'Intrinsic pose solve failed: {exc}')
             return None
+        if report.get('reprojection_skipped') and self.solver_name == 'intrinsic_reprojection':
+            self.get_logger().warning(f"Pixel fit skipped, pose fit used: {report['reprojection_skipped']}")
+        if report.get('rejected_views'):
+            self.get_logger().warning(
+                'Pixel fit dropped training view(s) %s (%s px)' % (report['rejected_views'], ', '.join(
+                    f'{v:.1f}' for v in report.get('rejected_view_reprojection_px', []))))
         self._last_reprojection = report
         self._last_acceptance = solver.evaluate(report, require_validation=bool(getattr(getattr(self, 'automatic', None), 'active', False)))
         self._last_uncertainty = report.get('uncertainty')
-        self._last_calibration_detail = dict(transform=report['transform'], algorithm_used='SHAH+NONLINEAR',
-                                             kept_indices=list(range(len(robot))), rejected_indices=[],
+        self._last_calibration_detail = dict(transform=report['transform'], algorithm_used=report['algorithm'],
+                                             kept_indices=list(report['kept_views']),
+                                             rejected_indices=list(report['rejected_views']),
+                                             residuals=handeye_review.fit_residuals(report),
                                              refinement={'optimizer':'scipy_least_squares'})
         return report['transform']
 

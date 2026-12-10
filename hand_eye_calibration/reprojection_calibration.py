@@ -300,8 +300,10 @@ class ReprojectionSolver:
         return Solution(X, B, k, offsets, indices, rms, per_view, float(result.cost),
                         bool(result.success), int(result.nfev))
 
-    def solve_robust(self, initial_X, indices=None, max_reject_fraction=0.2, mad_k=3.5, floor_px=1.0):
-        """Solve, then drop whole views whose reprojection RMS is an outlier."""
+    def solve_robust(self, initial_X, indices=None, max_reject_fraction=0.2, mad_k=3.5, floor_px=1.0,
+                     floor_ratio=0.0):
+        """Solve, then drop whole views whose reprojection RMS is an outlier: above
+        floor_px, floor_ratio x the median and median + mad_k robust sigma."""
         indices = list(range(len(self.d))) if indices is None else list(indices)
         solution = self.solve(initial_X, indices)
         rejected = []
@@ -311,7 +313,7 @@ class ReprojectionSolver:
             med = float(np.median(rms))
             mad = float(np.median(np.abs(rms - med))) + 1e-9
             worst = int(np.argmax(rms))
-            if rms[worst] <= max(floor_px, med + mad_k * 1.4826 * mad):
+            if rms[worst] <= max(floor_px, floor_ratio * med, med + mad_k * 1.4826 * mad):
                 break
             rejected.append(solution.indices[worst])
             kept = [i for i in solution.indices if i != solution.indices[worst]]

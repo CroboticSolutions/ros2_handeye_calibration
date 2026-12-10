@@ -198,7 +198,7 @@ def generate_launch_description():
             DeclareLaunchArgument('auto_max_wrist_joint_change_deg', default_value='60.0', description='Maximum change of the wrist joints from the starting pose (deg)'),
             DeclareLaunchArgument('auto_view_motion_tolerance', default_value='0.0', description='Views within this fraction of the best observability gain: the smallest joint move wins'),
             DeclareLaunchArgument('camera_latency_s', default_value='-1.0', description='<0 measures camera latency from image stamps; >=0 fixes it'),
-            DeclareLaunchArgument('solver', default_value='intrinsic_pose', description='Only intrinsic_pose (Shah plus all-view joint pose optimization); the online reprojection/axxb modes were removed'),
+            DeclareLaunchArgument('solver', default_value='intrinsic_reprojection', description='intrinsic_reprojection (Shah + joint pose fit, then robust corner-pixel fit with outlier-view rejection) or intrinsic_pose (pose fit only)'),
             DeclareLaunchArgument('acceptance_mode', default_value='enforce', description='enforce: failing results go to <file>.rejected.yaml; warn: saved with a warning'),
             DeclareLaunchArgument('dataset_dir', default_value='~/.ros/hand_eye_calibration_runs', description='Raw dataset of every save/failed run'),
             DeclareLaunchArgument('auto_min_training_samples', default_value='12', description='Intrinsic: main poses after eight initial poses; legacy: minimum training poses'),

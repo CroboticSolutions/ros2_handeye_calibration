@@ -1,10 +1,26 @@
 # Copyright 2026 Intrinsic Innovation LLC
 # Modifications: ROS/Python adaptation, 2026.
 # Licensed under the Apache License, Version 2.0. See THIRD_PARTY_NOTICES.md.
-"""Shah + joint pose least squares, adapted from Intrinsic camera_to_robot_calibration.
+"""Hand-eye solve: Shah + joint pose least squares, then a robust pixel fit.
 
-Same pose residual and data-derived rotation/translation weighting; SciPy replaces
-Ceres. All input views participate with squared loss. No pose rejection or pixel fit.
+Stage 1 (adapted from Intrinsic camera_to_robot_calibration): Shah closed form and a
+joint least-squares fit of the solvePnP board poses, all views, squared loss.
+
+Stage 2 (when the raw ChArUco corners and CameraInfo are given): the stage-1 result
+seeds a fit of X and the board pose to the corner pixels (reprojection_calibration,
+Huber loss), and whole views whose pixel RMS is an outlier are dropped. A solvePnP
+pose is weakest in depth and tilt, and the stage-1 residual turns that noise into
+mm of X error: offline on ARC Mate / CRX / LARA datasets (2026-12-10) the pose fit
+moved X by 3-5 mm under 0.3 px corner noise, the pixel fit by ~0.3 mm, and a single
+view whose robot pose did not match its image (12 mm) moved an unweighted fit by 7.5 mm.
+
+When the pixel residual left after the fit is well above the corner detection noise
+(median view > PIXEL_FIT_MAX_MEDIAN_PX), the residual comes from robot pose error,
+not from the camera. The pixel fit then trades board depth for it and gets less
+repeatable than the pose fit (PiPER, 2-3 px per view: bootstrap sigma 4-10 mm vs
+1.1-1.6 mm), so the pose fit is kept, refitted without the rejected views. ARC Mate,
+CRX and LARA sit at 0.4-0.6 px. Without corners or CameraInfo the stage-1 result is
+returned; the report says which path ran and why.
 Robot poses use the collector convention (inverted FK for eye-on-base).
 """
 import cv2
@@ -53,7 +69,121 @@ def metrics(robots, tracking, X, Y):
             'per_view_position_m': pos.tolist(), 'per_view_rotation_deg': rot.tolist(), 'views':len(robots)}
 
 
-def solve(robot, tracking, initial=None):
+# A view is dropped above REJECT_RATIO x the median view RMS (and the MAD rule).
+REJECT_RATIO = 3.0
+# Median view pixel RMS above which robot error dominates and the pose fit is kept.
+PIXEL_FIT_MAX_MEDIAN_PX = 1.0
+
+
+def solve(robot, tracking, initial=None, frames=None, camera=None, reject_outliers=True):
+    """frames: per-view raw ChArUco frame records (as stored per sample), camera:
+    CameraInfo dict (k, d, width, height). Both given: stage-2 pixel fit."""
+    report = solve_pose(robot, tracking, initial)
+    if frames is None or camera is None:
+        report['reprojection_skipped'] = 'no raw corners or CameraInfo'
+        return report
+    try:
+        return _refine_reprojection(report, robot, tracking, frames, camera, reject_outliers)
+    except (ValueError, np.linalg.LinAlgError) as exc:
+        report['reprojection_skipped'] = f'pixel fit failed: {exc}'
+        return report
+
+
+def _dataset(robot, tracking, frames, camera):
+    from .reprojection_calibration import Camera, Dataset
+    samples = [{'robot': r, 'tracking': t, 'frames': f or []} for r, t, f in zip(robot, tracking, frames)]
+    cam = camera if isinstance(camera, Camera) else Camera.from_dict(camera)
+    return Dataset(samples, cam)
+
+
+def _view_metrics(dataset, X, B, indices, per_view_px):
+    """Pixel RMS per view and the same error as mm at the board (px * depth / f)."""
+    k = dataset.camera.k
+    f = .5 * (k[0, 0] + k[1, 1])
+    mm = []
+    for i, px in zip(indices, per_view_px):
+        T = np.linalg.inv(X) @ np.linalg.inv(dataset.robot[i]) @ B
+        depth = float((T[:3, :3] @ dataset.object[i].mean(axis=0) + T[:3, 3])[2])
+        mm.append(px * depth / f)
+    px = np.asarray(per_view_px, float); mm = np.asarray(mm, float)
+    return {'reprojection_rms_px': float(np.sqrt(np.mean(px ** 2))), 'reprojection_max_px': float(px.max()),
+            'position_rms_m': float(np.sqrt(np.mean(mm ** 2))), 'position_max_m': float(mm.max()),
+            'per_view_reprojection_px': px.tolist(), 'per_view_position_m': mm.tolist(),
+            'views': len(indices), 'meaning': 'corner pixel error expressed in metres at the board depth'}
+
+
+def _refine_reprojection(report, robot, tracking, frames, camera, reject_outliers):
+    from .reprojection_calibration import MIN_SAMPLES, ReprojectionSolver
+    data = _dataset(robot, tracking, frames, camera)
+    if len(data) < MIN_SAMPLES:
+        raise ValueError(f'{len(data)} views with corners, need {MIN_SAMPLES}')
+    rs = ReprojectionSolver(data, loss_scale_px=1.0)
+    X0 = matrix(report['transform'])
+    if reject_outliers:
+        solution, rejected = rs.solve_robust(X0, floor_ratio=REJECT_RATIO)
+    else:
+        solution, rejected = rs.solve(X0, initial_board=matrix(report['board_in_base'])), []
+    if not solution.converged or not np.isfinite(solution.X).all():
+        raise ValueError('pixel fit did not converge')
+    src = data.source_index
+    kept = [src[i] for i in solution.indices]
+    without_corners = [i for i in range(len(robot)) if i not in src]
+    rejected_src = [src[i] for i in rejected]
+    rejected_px = [float(v) for v in rs.per_view_rms(solution, rejected)] if rejected else []
+    median_px = float(np.median(solution.per_view_rms_px))
+    check = {'median_view_px': median_px, 'limit_px': PIXEL_FIT_MAX_MEDIAN_PX,
+             'pixel_fit_used': median_px <= PIXEL_FIT_MAX_MEDIAN_PX}
+    if not check['pixel_fit_used']:
+        # Robot error dominates: pose fit on the views the pixel fit did not reject.
+        keep = [i for i in range(len(robot)) if i not in rejected_src]
+        out = solve_pose([robot[i] for i in keep], [tracking[i] for i in keep])
+        out.update({'kept_views': keep, 'rejected_views': rejected_src, 'captured_views': len(robot), 'rejected_view_reprojection_px': rejected_px,
+                    'views_without_corners': without_corners, 'pixel_fit_check': check,
+                    'reprojection_skipped': 'median view residual %.2f px > %.2f px: robot pose error dominates, '
+                                            'pose fit kept' % (median_px, PIXEL_FIT_MAX_MEDIAN_PX)})
+        if rejected_src:
+            out['algorithm'] = 'SHAH+NONLINEAR (pixel-fit view rejection)'
+        return out
+    X, B = solution.X, solution.board
+    A = np.array([matrix(robot[i]) for i in kept]); C = np.array([matrix(tracking[i]) for i in kept])
+    delta = np.linalg.inv(X0) @ X
+    out = dict(report)
+    out.update({
+        'solver': 'intrinsic_reprojection', 'algorithm': 'SHAH+NONLINEAR+REPROJECTION',
+        'transform': pose(X), 'board_in_base': pose(B), 'converged': True,
+        'kept_views': kept, 'rejected_views': rejected_src, 'pixel_fit_check': check,
+        'captured_views': len(robot), 'training_views': len(kept),
+        'views_without_corners': without_corners, 'rejected_view_reprojection_px': rejected_px,
+        'pose_metrics': metrics(A, C, X, B),
+        'reprojection_metrics': _view_metrics(data, X, B, solution.indices, solution.per_view_rms_px),
+        'pose_solver_transform': report['transform'],
+        'pose_to_reprojection_shift': {'translation_m': float(np.linalg.norm(delta[:3, 3])),
+                                       'rotation_deg': float(np.degrees(R.from_matrix(delta[:3, :3]).magnitude()))},
+    })
+    return out
+
+
+def validation_metrics(report, robot, tracking, frames=None, camera=None):
+    """Held-out views scored with the report's X and board: pose metrics, plus pixel
+    metrics when the report came from the pixel fit and corners are available."""
+    X, B = matrix(report['transform']), matrix(report['board_in_base'])
+    out = metrics(np.array([matrix(r) for r in robot]), np.array([matrix(t) for t in tracking]), X, B)
+    if report.get('reprojection_metrics') and frames is not None and camera is not None:
+        from .reprojection_calibration import ReprojectionSolver
+        data = _dataset(robot, tracking, frames, camera)
+        if len(data):
+            idx = list(range(len(data)))
+            out['reprojection'] = _view_metrics(data, X, B, idx, ReprojectionSolver(data).per_view_rms((X, B, data.camera.k, None), idx))
+    return out
+
+
+def consistency_metrics(report):
+    """What the position gates look at: pixel error at the board for the pixel fit,
+    solvePnP pose agreement otherwise."""
+    return report.get('reprojection_metrics') or report['pose_metrics']
+
+
+def solve_pose(robot, tracking, initial=None):
     if len(robot) != len(tracking) or len(robot) < 3:
         raise ValueError('Need at least three matching pose pairs')
     A = np.array([matrix(p) for p in robot]); C = np.array([matrix(p) for p in tracking])
@@ -94,7 +224,11 @@ def solve(robot, tracking, initial=None):
             'translation_rotation_scale_m_per_rad':float(scale)}
 
 
-def uncertainty(robot, tracking, report, n=40):
+def uncertainty(robot, tracking, report, n=40, frames=None, camera=None):
+    pixel = bool(report.get('reprojection_metrics')) and frames is not None and camera is not None
+    keep = report.get('kept_views') or list(range(len(robot)))  # resample only the views the fit kept
+    robot, tracking = [robot[i] for i in keep], [tracking[i] for i in keep]
+    frames = [frames[i] for i in keep] if pixel else None
     if n < 8 or len(robot)<6:
         return None
     rng=np.random.default_rng(42); xs=[]
@@ -104,18 +238,23 @@ def uncertainty(robot, tracking, report, n=40):
             continue
         try:
             r=solve([robot[i] for i in ids],[tracking[i] for i in ids],
-                    initial=(matrix(report['transform']),matrix(report['board_in_base'])))
+                    initial=(matrix(report['transform']),matrix(report['board_in_base'])),
+                    frames=[frames[i] for i in ids] if pixel else None, camera=camera if pixel else None,
+                    reject_outliers=False)
             xs.append(matrix(r['transform']))
         except ValueError:
             continue
     if len(xs)<max(8,int(.8*n)):
         return None
     xs=np.array(xs);cov=np.cov(xs[:,:3,3].T);e,v=np.linalg.eigh(cov);e=np.maximum(e,0)
-    angles=R.from_matrix(matrix(report['transform'])[:3,:3].T@xs[:,:3,:3]).as_rotvec()
+    # Rotation scatter about the parent (flange / base) axes, like the translation.
+    angles=R.from_matrix(xs[:,:3,:3]@matrix(report['transform'])[:3,:3].T).as_rotvec()
     return {'n_bootstrap':len(xs),'translation_sigma_m':np.sqrt(np.maximum(np.diag(cov),0)).tolist(),
             'rotation_sigma_deg':np.degrees(np.std(angles,axis=0,ddof=1)).tolist(),
             'worst_direction_sigma_m':float(np.sqrt(e[-1])), 'best_direction_sigma_m':float(np.sqrt(e[0])),
-            'worst_direction_axis':v[:,-1].tolist(), 'guidance':'Pose bootstrap; verify on independent views.'}
+            'worst_direction_axis':v[:,-1].tolist(),
+            'method':'bootstrap_reprojection' if pixel else 'bootstrap_pose', 'frame':'parent',
+            'guidance':('Pixel-fit' if pixel else 'Pose')+' bootstrap; verify on independent views.'}
 
 
 # Board position RMS over the training poses. 3 mm failed on PiPER with wide view
@@ -135,19 +274,22 @@ def evaluate(report, sigma_limit=.002, min_samples=20, translation_limit=POSITIO
     if not report:
         add('pose_solver',None,True,False)
     else:
-        add('sample_count',report['training_views'],min_samples,report['training_views']>=min_samples)
+        # Captured training poses: the pixel fit drops at most 20 % of them as outliers.
+        captured=report.get('captured_views',report['training_views'])
+        add('sample_count',captured,min_samples,captured>=min_samples)
         add('pose_geometry',report['geometry']['ready'],True,report['geometry']['ready'])
-        m=report['pose_metrics']
-        for name,limit in [('position_rms_m',translation_limit),('rotation_rms_deg',rotation_limit)]:
-            add(name,m[name],limit,np.isfinite(m[name]) and m[name]<=limit)
+        m=consistency_metrics(report); pm=report['pose_metrics']
+        add('position_rms_m',m['position_rms_m'],translation_limit,np.isfinite(m['position_rms_m']) and m['position_rms_m']<=translation_limit)
+        add('rotation_rms_deg',pm['rotation_rms_deg'],rotation_limit,np.isfinite(pm['rotation_rms_deg']) and pm['rotation_rms_deg']<=rotation_limit)
         sig=(report.get('uncertainty') or {}).get('worst_direction_sigma_m')
         add('position_sigma_m',sig,sigma_limit,sig is not None and np.isfinite(sig) and sig<=sigma_limit)
         validation=report.get('validation_views')
         held_out=bool(require_validation or validation)
         if held_out:
             add('validation_views',(validation or {}).get('views',0),3,(validation or {}).get('views',0)>=3)
+            pixel=(validation or {}).get('reprojection') or {}
             for name,limit in [('position_max_m',VALIDATION_POSITION_MAX_LIMIT_M),('rotation_max_deg',3.)]:
-                value=(validation or {}).get(name)
+                value=pixel.get(name,(validation or {}).get(name)) if name=='position_max_m' else (validation or {}).get(name)
                 add('validation_'+name,value,limit,value is not None and np.isfinite(value) and value<=limit)
     failed=[c['name'] for c in checks if not c['passed']]
     held_out=bool(report) and held_out

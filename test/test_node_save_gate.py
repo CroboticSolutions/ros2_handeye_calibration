@@ -1,4 +1,4 @@
-"""Real DataCollector (intrinsic_pose): acceptance gate, forced save, dataset, offline CLI."""
+"""Real DataCollector (intrinsic_reprojection default): acceptance gate, forced save, dataset, offline CLI."""
 import os
 
 import pytest
@@ -47,7 +47,8 @@ def test_clean_manual_run_is_saved_with_dataset_and_says_it_has_no_held_out_view
     response = n.save_calibration_service_callback(Trigger.Request(), Trigger.Response())
     assert response.success, response.message
     data = yaml.safe_load(calibration.read_text())
-    assert data['solver'] == 'intrinsic_pose'
+    assert data['solver'] == 'intrinsic_reprojection'
+    assert data['algorithm_used'] == 'SHAH+NONLINEAR+REPROJECTION'
     assert data['acceptance']['passed']
     # Manual capture: every view is training; the verdict and status must not claim validation.
     assert data['acceptance']['held_out_validation'] is False
@@ -132,3 +133,28 @@ def test_status_blocks_save_below_minimum(node):
     n._publish_status(None, None)
     assert not n._status_payload['ready_to_save']
     assert n._status_payload['min_save_samples'] == 12
+
+
+def test_status_shows_apply_preview_fit_residuals_and_rejected_view_thumbnails(node):
+    import cv2
+    import numpy as np
+    from test_intrinsic_pixel_fit import corrupt_robot
+    n, _, _ = node
+    samples = make_samples(n=22, noise_px=.3, seed=4)
+    corrupt_robot(samples[7])
+    load(n, samples)
+    _, png = cv2.imencode('.png', np.full((720, 1280, 3), 90, np.uint8))
+    n.sample_images[7] = {'png': png.tobytes(), 'stamp_ns': 0, 'matches_frame': True}
+    cal = n.get_calibration()
+    n._publish_status(cal, None)
+    status = n._status_payload
+    preview = status['apply_preview']
+    assert preview['candidate']['xyz_m'] == [float(v) for v in cal[:3]]
+    assert preview['current'] is None  # no camera TF in this test
+    assert status['pose_calibration']['rejected_views'] == [7]
+    thumb = status['rejected_thumbnails'][0]
+    assert thumb['sample'] == 7 and thumb['reprojection_px'] > 5 and thumb['image'].startswith('data:image/jpeg')
+    # The residual card now describes the kept views of the fit, not every sample pair.
+    residuals = n._calibration_residuals(cal)
+    assert residuals['source'] == 'reprojection' and residuals['samples_rejected'] == 1
+    assert residuals['max_translation_m'] < .002

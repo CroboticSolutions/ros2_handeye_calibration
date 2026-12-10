@@ -365,8 +365,8 @@ class IntrinsicSession:
                 self.n.get_logger().warning(warning)
 
     def run(self):
-        if self.n.solver_name!='intrinsic_pose':
-            raise ValueError('Intrinsic acquisition requires solver:=intrinsic_pose')
+        if self.n.solver_name not in ('intrinsic_pose','intrinsic_reprojection'):
+            raise ValueError('Intrinsic acquisition requires solver:=intrinsic_reprojection or intrinsic_pose')
         if not self.r.framing.contains(self.r.observed_board(recovering=True)):
             raise ValueError('Center the board with 10% image margin before starting; no motion sent')
         _clear_samples(self.n)
@@ -382,7 +382,7 @@ class IntrinsicSession:
                       total=self.initial_count+self.main_count+self.r.validation_views)
         if self.initial_count<6:raise RuntimeError('Fewer than six pre-calibration poses captured; no calibration saved')
         report=self.fit()
-        m=report['pose_metrics']
+        m=solver.consistency_metrics(report)
         if m['position_max_m']>.01 or m['rotation_max_deg']>6:
             raise RuntimeError('Pre-calibration is too inconsistent for main-view planning; no calibration saved')
         self.estimate=solver.matrix(report['transform']);self.board=solver.matrix(report['board_in_base'])
@@ -399,8 +399,9 @@ class IntrinsicSession:
         self.sample_main(self.r.validation_views,'validation')
         self.return_to_reference()
         ids=self.n.validation_indices()
-        val=solver.metrics(np.array([solver.matrix(self.n.robot_samples[i]) for i in ids]),
-                           np.array([solver.matrix(self.n.tracking_samples[i]) for i in ids]),self.estimate,self.board)
+        frames,camera=self.n._pixel_inputs(ids) if hasattr(self.n,'_pixel_inputs') else (None,None)
+        val=solver.validation_metrics({**report,'transform':solver.pose(self.estimate),'board_in_base':solver.pose(self.board)},
+                                      [self.n.robot_samples[i] for i in ids],[self.n.tracking_samples[i] for i in ids],frames,camera)
         report['validation_views']=val
         quality=solver.evaluate(report,sigma_limit=self.r.max_position_sigma,min_samples=self.main_count,require_validation=True)
         self.r.update('assessing',quality['summary'],validation=quality)
