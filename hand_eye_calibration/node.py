@@ -400,6 +400,11 @@ class DataCollector(Node):
     def _lookup_ok(self, target_frame, source_frame, label, lookup_time=None):
         if lookup_time is None:
             lookup_time = rclpy.time.Time()
+        if not target_frame or not source_frame:
+            # No default frames (camera optical frame, robot links): the launcher sets them.
+            self.get_logger().error(f"Preflight {label}: frame not set ({target_frame!r} -> "
+                                    f"{source_frame!r}); pass it as a parameter")
+            return False
         try:
             self.tf_buffer.lookup_transform(target_frame, source_frame, lookup_time, Duration(seconds=0.2))
             self.get_logger().info(f"Preflight {label}: {target_frame} -> {source_frame} OK")

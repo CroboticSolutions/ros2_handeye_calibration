@@ -95,10 +95,10 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 'tracking_base_frame',
-                default_value='oak_rgb_camera_optical_frame',
+                default_value='',
                 description=(
-                    'Camera optical frame in TF (must exist). Piper + OAK-D Pro W RGB: '
-                    'oak_rgb_camera_optical_frame. Verify with: ros2 run tf2_ros tf2_monitor'
+                    'Camera optical frame in TF (must exist); the GUI passes the active '
+                    "camera's (CameraTopicProfile). Verify with: ros2 run tf2_ros tf2_monitor"
                 ),
             ),
             DeclareLaunchArgument(
