@@ -1,10 +1,10 @@
 """Repo-default mount YAMLs of each robot, and the file a launch should load for a mount.
 
-One place for what the launch files (robot packages), crx_apply_cli and the GUI all need
-to agree on:
+One place for what the launch files (robot packages), calibration_apply and the GUI all
+need to agree on. Every function takes the package that holds the robot's
+``config/calibration/*_default.yaml``: the robot's own launch files know it, the GUI has it
+in its hardware registry. Nothing here maps a robot to its package.
 
-  * which package holds a robot's ``config/calibration/*_default.yaml`` (DEFAULTS_PACKAGE,
-    keyed by the calibration-store robot id);
   * which wrist cameras a robot has: every ``<camera>_handeye_default.yaml`` in that
     directory (the placeholder mount on that robot's flange). The camera models
     themselves are robot-independent (urdf/wrist_camera.xacro);
@@ -14,8 +14,8 @@ to agree on:
     (~/.ros/calibration/<robot>/<mount>/current.yaml, calibration_store.py), else the
     repo default.
 
-To add a robot: one DEFAULTS_PACKAGE line and its default YAMLs. To add a camera to a
-robot: its ``<camera>_handeye_default.yaml``.
+To add a robot: its default YAMLs. To add a camera to a robot: its
+``<camera>_handeye_default.yaml``.
 """
 import os
 
@@ -23,22 +23,8 @@ import yaml
 
 from hand_eye_calibration import calibration_store
 
-# Calibration-store robot id -> package with config/calibration/*_default.yaml.
-DEFAULTS_PACKAGE = {
-    'crx10ia_l': 'crx_description',
-    'crx10ia': 'crx_description',
-    'ur10': 'ur_weld_bringup',
-    'arcmate100ic': 'arcmate100ic_weld_bringup',
-    'lara8': 'lara8_weld_bringup',
-}
 HANDEYE_DEFAULT_SUFFIX = '_handeye_default.yaml'
 
-
-def defaults_package(robot):
-    try:
-        return DEFAULTS_PACKAGE[robot]
-    except KeyError:
-        raise ValueError(f'Unknown robot {robot!r}; expected one of {tuple(DEFAULTS_PACKAGE)}.') from None
 
 
 def defaults_dir(package):
@@ -79,28 +65,12 @@ def camera_links(package, camera):
     return data['parent_link'], data['child_link']
 
 
-# The PiPER calibrates with welding_gun_apply_cli (link5/link6), not crx_apply_cli, so it is
-# not in DEFAULTS_PACKAGE; its launch files still resolve their mounts here.
-_OTHER_PACKAGE_ROBOTS = {'piper_description': 'piper'}
-
-
-def package_robot(package):
-    """Store robot id of the one robot whose defaults are in ``package``; ValueError when the
-    package serves several robots (crx_description: crx10ia_l and crx10ia) or none."""
-    robots = [r for r, p in DEFAULTS_PACKAGE.items() if p == package]
-    if package in _OTHER_PACKAGE_ROBOTS:
-        robots.append(_OTHER_PACKAGE_ROBOTS[package])
-    if len(robots) != 1:
-        raise ValueError(f'Calibration store robot of package {package!r} is ambiguous or unknown '
-                         f'({robots or "no robot"}): pass the robot explicitly.')
-    return robots[0]
-
-
 def calibration_file(package, robot, mount, default_name):
-    """Active store version of ``mount`` for ``robot``, else the package's repo default.
-    ``robot`` None: the package's own robot ($ARMS_ROBOT_ID first, several arms of a model)."""
+    """Active store version of ``mount`` for ``robot`` (store robot id; a launch of one of
+    several arms of a model passes calibration_store.robot_or_env(model)), else the
+    package's repo default."""
     if not robot:
-        robot = calibration_store.robot_or_env(package_robot(package))
+        raise ValueError(f'No calibration store robot given for {mount} of {package}.')
     return calibration_store.resolve(mount, default_file(package, default_name), robot)
 
 

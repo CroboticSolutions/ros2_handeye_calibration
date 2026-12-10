@@ -1,9 +1,11 @@
 """robot_mounts: one list of a robot's wrist cameras and mount links for the launch files,
-crx_apply_cli and the GUI."""
+calibration_apply and the GUI."""
 import pytest
 
-from hand_eye_calibration import crx_apply_cli as cli
+from hand_eye_calibration import calibration_apply as cli
 from hand_eye_calibration import robot_mounts
+
+ROBOT = cli.Robot(store='lara8', package='any_bringup')
 
 
 @pytest.fixture
@@ -44,40 +46,17 @@ def test_default_without_links_is_an_error(package):
 
 
 def test_cli_takes_the_camera_links_of_the_robot(package):
-    assert cli.camera_links('lara8', 'gemini_336l') == ('my_flange', 'gemini_link')
+    assert cli.camera_links(ROBOT, 'gemini_336l') == ('my_flange', 'gemini_link')
     with pytest.raises(SystemExit, match='Unsupported wrist camera'):
-        cli.camera_links('lara8', 'realsense_d435')
-    with pytest.raises(SystemExit, match='Unknown robot'):
-        cli.camera_links('no_such_robot', 'gemini_336l')
+        cli.camera_links(ROBOT, 'realsense_d435')
+    with pytest.raises(SystemExit, match='--package'):
+        cli.Robot(store='lara8', package='')
 
 
 def test_cli_refuses_a_tcp_for_a_robot_without_a_store_tcp(package):
     (package / 'config' / 'calibration' / 'welding_tcp_default.yaml').unlink()
     with pytest.raises(SystemExit, match='no store TCP'):
-        cli.offset_tcp('lara8', 1.0)
-
-
-def test_piper_cameras_have_a_default_mount():
-    """Every welding-gun camera of welding_gun_apply_cli has its placeholder mount in
-    piper_description, on a link the GUI can mount it on, and the files the CLI seeds the
-    store from are the installed ones the launch files load."""
-    import os
-
-    from hand_eye_calibration import welding_gun_apply_cli as gun
-
-    try:
-        mounts = robot_mounts.camera_mounts(gun.PIPER_PACKAGE)
-    except Exception:  # noqa: BLE001 - piper_description not in the sourced overlay
-        pytest.skip('piper_description is not built in this overlay')
-    assert set(gun.CAMERAS) <= set(mounts)
-    for camera in gun.CAMERAS:
-        assert gun.camera_mount(camera) == mounts[camera]
-        assert os.path.samefile(gun.camera_default_yaml(camera),
-                                robot_mounts.camera_default(gun.PIPER_PACKAGE, camera))
-        assert robot_mounts.camera_links(gun.PIPER_PACKAGE, camera)[0] in gun.CAMERA_PARENTS
-    assert os.path.samefile(gun.TCP_DEFAULT_YAML,
-                            robot_mounts.default_file(gun.PIPER_PACKAGE, 'welding_gun_tcp_default.yaml'))
-    assert os.path.isfile(gun.GEMINI_MACRO) and os.path.isfile(gun.GUN_XACRO)
+        cli.offset_tcp(ROBOT, 1.0)
 
 
 def test_store_robot_is_never_guessed(monkeypatch):
@@ -95,11 +74,8 @@ def test_store_robot_is_never_guessed(monkeypatch):
     assert calibration_store.robot_or_env('piper') == 'piper_2'
 
 
-def test_package_robot_is_the_packages_own_robot():
-    import pytest
-    from hand_eye_calibration import robot_mounts
-
-    assert robot_mounts.package_robot('piper_description') == 'piper'
-    assert robot_mounts.package_robot('lara8_weld_bringup') == 'lara8'
-    with pytest.raises(ValueError, match='ambiguous'):
-        robot_mounts.package_robot('crx_description')  # crx10ia_l and crx10ia
+def test_calibration_file_needs_the_robot(package):
+    """No robot -> package table any more: the launch passes its store robot."""
+    with pytest.raises(ValueError, match='No calibration store robot'):
+        robot_mounts.calibration_file('any_bringup', None, 'gemini_336l_handeye',
+                                      'gemini_336l_handeye_default.yaml')

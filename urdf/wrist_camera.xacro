@@ -27,8 +27,9 @@
                     The Orbbec driver (camera_name gemini, publish_tf:=true) owns the
                     internal TFs; nominal adds them.
 
-  To add a camera model: one branch here, a CameraSpec in the GUI hardware_registry, a
-  CAMERAS entry in crx_apply_cli.py and a <camera>_handeye_default.yaml per robot.
+  To add a camera model: one branch here, a CameraSpec in the GUI hardware_registry,
+  LIVE_INNER_CHAIN / PREFIXED_ROOT in calibration_apply.py if its driver publishes the
+  inner TFs / prefixes its frames, and a <camera>_handeye_default.yaml per robot.
 -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro" name="wrist_camera_defs">
 

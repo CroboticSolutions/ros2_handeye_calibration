@@ -121,7 +121,7 @@ Repeat on 3–5 corners across the board.
 
 ## Apply gate (all bake paths)
 
-Every Apply/bake CLI (`handeye_crx_apply`, `handeye_welding_gun_apply`,
+Every Apply/bake CLI (`handeye_apply`,
 `depthai_mount_cli`/`realsense_mount_cli --update-xacro`, `tool_tcp_cli
 --update-xacro`, and the GUI's in-process Humble-remote bakes) uses
 `apply_gate.py`: a YAML is baked only when its own acceptance verdict passed. A
@@ -131,34 +131,19 @@ anyway. `calibration_mode: manual` (UR pendant TCP typed in by the operator) nee
 verdict. Only the calibration's own quality is checked, never its change from the
 active value.
 
-## Apply on the welding-gun stack
+## Apply on calibration-store stacks
 
-`piper_orbbec_femto_bolt_welding_gun` now has an Apply path
-(`handeye_welding_gun_apply`):
+Every robot whose mounts are calibration-store versions (PiPER welding gun, FANUC CRX,
+UR10, ARC Mate 100iC, LARA 8) uses one CLI, `handeye_apply`
+(`hand_eye_calibration/calibration_apply.py`). The robot-specific data (store id,
+defaults package, flange link and axis, camera mount links, TCP mount, optical aliases)
+are arguments; the GUI builds them from `hardware_registry.RobotSpec`.
 
-- camera: rewrites the **real** origin passed to the femto_bolt macro in
-  `piper_femto_bolt_handeye_macros.xacro` as `T_cal · inv(camera_base_link →
-  optical)`, with the inner chain from the running driver's TF (`--nominal` also
-  updates the simulation value from the femto_bolt xacro);
-- TCP: rewrites the real-robot branch of `arm_tcp_joint` in
-  `piper_welding_gun.urdf.xacro`, tool +Z → arm_tcp +X, keeping the roll
-  closest to the current origin (reproduces the 23 September hand bake exactly).
-
-Both refuse a YAML whose acceptance failed and keep a `.before_apply` copy.
-robot_state_publisher is updated live; **MoveIt needs a hardware stack restart**.
-
-# Tool TCP (pivot): gate, reorientation check, datasets
-
-Why: the first welding-gun TCP had 4 touches whose rotations were mostly about
-one axis (principal spans 85° / 15° / 3°), RMS 3.5 mm and a 29 mm
-leave-one-out shift. The old `ready_to_save` only required 4 touches; the
-"≥ 15° per flange axis" check was advisory and basis dependent.
-
-Industrial practice (ABB 4/5/6-point, KUKA XYZ 4-point + ABC, FANUC 6-point
-for bent torches, Yaskawa/UR reorientation test): touches from clearly
-different orientations about several axes, mean error ≲ 0.5-1 mm, orientation
-defined explicitly, then a reorientation check where the tip must stay on the
-spike. Cut the wire to a fixed stick-out (or use a rigid pin) before touching.
+- camera: a new store version with `origin = T_cal · inv(camera root → optical)`; the
+  real inner chain from the running driver's TF (Femto, Gemini), the nominal one from
+  `urdf/wrist_camera.xacro`;
+- TCP: a new store version; the orientation is the smallest rotation of the active one
+  that puts its `wire_axis_tcp` (PiPER arm_tcp: +X) on the calibrated tool +Z.
 
 ## Acceptance (`tcp_quality.py`, parameters `accept_*`)
 
