@@ -122,7 +122,7 @@ def node(tmp_path):
     from hand_eye_calibration.pivot_calibration_node import PivotCollector
     cal = tmp_path / 'tcp.yaml'
     cal.write_text('previous: true\n')
-    rclpy.init(args=['--ros-args', '-p', f'calibration_file:={cal}', '-p', f'dataset_dir:={tmp_path / "runs"}'])
+    rclpy.init(args=['--ros-args', '-p', 'robot_base_frame:=base_link', '-p', 'robot_flange_frame:=link6', '-p', 'flange_axis:=0,0,1', '-p', f'calibration_file:={cal}', '-p', f'dataset_dir:={tmp_path / "runs"}'])
     n = PivotCollector()
     yield n, cal
     n.destroy_node()

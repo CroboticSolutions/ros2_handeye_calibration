@@ -106,7 +106,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.update_xacro:   # writing: only a calibration that passed its own acceptance
         require_acceptance(data, args.calibration_yaml, args.force)
     t = data["transform"]
-    flange = data.get("robot_flange_frame", data.get("parent_frame", "link6"))
+    flange = data.get("robot_flange_frame") or data.get("parent_frame")
+    if not flange:
+        raise SystemExit(f"{args.calibration_yaml}: no robot_flange_frame/parent_frame "
+                         "(the TCP's parent link is not assumed)")
     tcp_link = data.get("tcp_name", "tool_tcp")
 
     xyz = np.array([t["tx"], t["ty"], t["tz"]], dtype=float)

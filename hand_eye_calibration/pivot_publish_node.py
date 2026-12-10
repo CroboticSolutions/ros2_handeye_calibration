@@ -45,7 +45,10 @@ class PivotCalibrationPublisher(Node):
             raise RuntimeError('Failed to load TCP calibration: %s' % cal_file) from e
 
         t = data['transform']
-        parent = data.get('robot_flange_frame', data.get('parent_frame', 'link6'))
+        parent = data.get('robot_flange_frame') or data.get('parent_frame')
+        if not parent:
+            raise RuntimeError(f'{cal_file}: no robot_flange_frame/parent_frame '
+                               '(the TCP parent link is not assumed)')
         child = data.get('tcp_name', 'tool_tcp')
 
         msg = TransformStamped()

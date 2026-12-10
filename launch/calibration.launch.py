@@ -108,13 +108,14 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 'robot_base_frame',
-                default_value='base_link',
-                description='Robot base frame',
+                default_value='',
+                description='Robot base frame (required; the GUI passes RobotFrames.base)',
             ),
             DeclareLaunchArgument(
                 'robot_effector_frame',
-                default_value='link6',
-                description='Robot end effector frame (where the camera is mounted)',
+                default_value='',
+                description='Robot link the camera is mounted on, required (the GUI passes the '
+                            "robot's camera mount link)",
             ),
             DeclareLaunchArgument(
                 'robot_motion_tip_frame',

@@ -66,13 +66,16 @@ def get_transform(tf: Transform):
     return [tr.x, tr.y, tr.z, qt.x, qt.y, qt.z, qt.w]
 
 
-def _parse_axis(value) -> list:
-    """Parse a spike-direction param: accepts [x,y,z] or a 'x,y,z' string."""
+def _parse_axis(value, strict: bool = False) -> list:
+    """Parse an axis param: accepts [x,y,z] or a 'x,y,z' string. Malformed: +Z (vertical, for
+    the spike direction in the base), or an error with ``strict`` (a robot's tool axis)."""
     if isinstance(value, (list, tuple)):
         nums = [float(v) for v in value]
     else:
         nums = [float(v) for v in str(value).replace(";", ",").split(",") if v.strip() != ""]
     if len(nums) != 3:
+        if strict:
+            raise ValueError(f"axis must be 'x,y,z', got {value!r}")
         return [0.0, 0.0, 1.0]
     return nums
 
@@ -83,8 +86,10 @@ class PivotCollector(ContinuousPivotMixin, CharucoTouchoffMixin, RotationCheckMi
         mname = "tool_tcp_calibration"
         super().__init__(mname)
 
-        self.declare_parameter('robot_base_frame', 'base_link')
-        self.declare_parameter('robot_flange_frame', 'link6')
+        # Robot frames and tool axis come from the launcher (GUI: hardware_registry
+        # RobotFrames); no PiPER base_link/link6/+Z default.
+        self.declare_parameter('robot_base_frame', '')
+        self.declare_parameter('robot_flange_frame', '')
         self.declare_parameter('tcp_name', 'tool_tcp')
         self.declare_parameter('calibration_file', os.path.expanduser('~/.ros/tool_tcp_calibration.yaml'))
         # Known spike direction in the base frame for the axis-alignment round.
@@ -93,7 +98,7 @@ class PivotCollector(ContinuousPivotMixin, CharucoTouchoffMixin, RotationCheckMi
         # Tool axis out of the flange in robot_flange_frame: link6 (Piper) Z, the
         # crx_description `flange` (Jazzy FANUC CRX) +X. Neck angle, bend plane and the
         # position-only orientation are relative to it.
-        self.declare_parameter('flange_axis', '0,0,1')
+        self.declare_parameter('flange_axis', '')
         # Metadata only; this node never sends a CAN firmware query.
         self.declare_parameter('robot_firmware_version', 'unknown')
         self.declare_parameter('capture_burst_duration_s', 1.2)
@@ -138,7 +143,12 @@ class PivotCollector(ContinuousPivotMixin, CharucoTouchoffMixin, RotationCheckMi
         self.robot_flange_frame = str(self.get_parameter('robot_flange_frame').value)
         self.tcp_name = str(self.get_parameter('tcp_name').value)
         self.spike_axis_base = _parse_axis(self.get_parameter('spike_axis_base').value)
-        self.flange_axis = _parse_axis(self.get_parameter('flange_axis').value)
+        unset = [n for n in ('robot_base_frame', 'robot_flange_frame', 'flange_axis')
+                 if not str(self.get_parameter(n).value).strip()]
+        if unset:
+            raise ValueError(f"tool TCP calibration: {', '.join(unset)} not set (the robot's frames "
+                             f"and tool axis come from the launcher, hardware_registry RobotFrames)")
+        self.flange_axis = _parse_axis(self.get_parameter('flange_axis').value, strict=True)
         self.robot_firmware_version = str(
             self.get_parameter('robot_firmware_version').value)
         self.capture_burst_duration_s = float(self.get_parameter('capture_burst_duration_s').value)

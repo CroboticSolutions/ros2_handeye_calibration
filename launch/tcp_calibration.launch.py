@@ -54,13 +54,14 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 'robot_base_frame',
-                default_value='base_link',
-                description='Robot base frame',
+                default_value='',
+                description='Robot base frame (required; the GUI passes RobotFrames.base)',
             ),
             DeclareLaunchArgument(
                 'robot_flange_frame',
-                default_value='link6',
-                description='Robot flange frame (the samples are captured here, not at the current eef_link)',
+                default_value='',
+                description='Robot flange frame, required (the samples are captured here, not at '
+                            'the current eef_link; the GUI passes RobotFrames.flange)',
             ),
             DeclareLaunchArgument(
                 'tcp_name',
@@ -75,9 +76,9 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 'flange_axis',
-                default_value='0,0,1',
-                description='Tool axis out of the flange in robot_flange_frame '
-                            '(Piper link6: 0,0,1; crx_description flange: 1,0,0)',
+                default_value='',
+                description='Tool axis out of the flange in robot_flange_frame, required '
+                            '(the GUI passes RobotFrames.flange_axis)',
             ),
             DeclareLaunchArgument(
                 'use_sim_time',

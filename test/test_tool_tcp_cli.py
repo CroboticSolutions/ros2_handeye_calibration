@@ -134,3 +134,21 @@ class ApplyGateTest(unittest.TestCase):
                 self.assertEqual(cli_main([str(path)]), 0)   # print only: no gate
             self.assertEqual(cli_main([str(path), "--update-xacro", str(xacro_path), "--force"]), 0)
             self.assertTrue(xacro_path.exists())
+
+
+def test_calibration_without_a_parent_link_is_refused(tmp_path):
+    import pytest
+    data = {k: v for k, v in CAL_YAML.items() if k not in ("parent_frame", "robot_flange_frame")}
+    path = tmp_path / "tcp.yaml"
+    path.write_text(yaml.dump(data))
+    with pytest.raises(SystemExit, match="no robot_flange_frame"):
+        cli_main([str(path)])
+
+
+def test_tool_axis_is_parsed_strictly():
+    import pytest
+    from hand_eye_calibration.pivot_calibration_node import _parse_axis
+    assert _parse_axis("1,0,0", strict=True) == [1.0, 0.0, 0.0]
+    with pytest.raises(ValueError):
+        _parse_axis("", strict=True)
+    assert _parse_axis("") == [0.0, 0.0, 1.0]   # spike direction in the base: vertical

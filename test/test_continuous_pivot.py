@@ -36,7 +36,7 @@ def test_rotation_step_and_quick_estimate():
 @pytest.fixture
 def node(tmp_path):
     from hand_eye_calibration.pivot_calibration_node import PivotCollector
-    rclpy.init(args=['--ros-args', '-p', f'calibration_file:={tmp_path / "tcp.yaml"}',
+    rclpy.init(args=['--ros-args', '-p', 'robot_base_frame:=base_link', '-p', 'robot_flange_frame:=link6', '-p', 'flange_axis:=0,0,1', '-p', f'calibration_file:={tmp_path / "tcp.yaml"}',
                      '-p', f'dataset_dir:={tmp_path / "runs"}'])
     n = PivotCollector()
     # Synthetic stamps lie in the past (one 20 Hz sweep is faster than real time).
